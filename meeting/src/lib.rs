@@ -168,7 +168,7 @@ pub fn parse(text: &str) -> Invite {
         if inv.subject.is_none() {
             if let Some(v) = take_after_key(line, &["会议主题", "主题"]) {
                 inv.subject = Some(v);
-            } else if line.ends_with("发起的会议") && line.chars().count() <= 40 {
+            } else if line.ends_with("的会议") && line.chars().count() <= 40 {
                 // IM 卡片式邀请没有「会议主题：」这个键，标题就单独一行
                 inv.subject = Some(line.to_string());
             }
@@ -182,6 +182,8 @@ pub fn parse(text: &str) -> Invite {
             // 「移动会议：376285390」「会议号：123456789」「会议 ID：123 456 7890」
             for key in [
                 "移动会议", "会议号", "会议 ID", "会议ID", "会议id", "Meeting ID", "meeting id",
+                // 微信里的快捷格式：`#腾讯会议：896-606-712,腾讯会议的`
+                "腾讯会议",
             ] {
                 if let Some(v) = take_after_key(line, &[key]) {
                     if let Some(no) = pick_number(&v, 6, 12) {
@@ -199,6 +201,45 @@ pub fn parse(text: &str) -> Invite {
         if inv.url.is_none() {
             if let Some(u) = find_url(line) {
                 inv.url = Some(u);
+            }
+        }
+    }
+
+    // 时间常常换行成两行：`会议时间:2026/11/29` + 下一行 `21:30-22:00`
+    if let Some(t) = inv.time_text.as_mut() {
+        if !looks_like_time_range(t) {
+            if let Some(r) = text.lines().map(str::trim).find(|l| looks_like_time_range(l)) {
+                t.push(' ');
+                t.push_str(r);
+            }
+        }
+    }
+    // 完全没有「会议时间：」键时（手机截图那种）：时间区间和日期通常各占一行，两个都收
+    if inv.time_text.is_none() {
+        let range = text.lines().map(str::trim).find(|l| looks_like_time_range(l));
+        let date = text
+            .lines()
+            .map(str::trim)
+            .find(|l| l.contains("GMT") || (l.contains('年') && l.contains('月')));
+        inv.time_text = match (range, date) {
+            (Some(r), Some(d)) if r != d => Some(format!("{r} {d}")),
+            (Some(r), _) => Some(r.to_string()),
+            (None, Some(d)) => Some(d.to_string()),
+            (None, None) => None,
+        };
+    }
+    // 会议号也可能独占一行（手机截图：`896 606 712`）。
+    // 要求带分隔符且不是纯 11 位手机号，避免把电话号码当会议号。
+    if inv.meeting_no.is_none() {
+        for line in text.lines().map(str::trim) {
+            let only_num = !line.is_empty()
+                && line.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-');
+            let separated = line.contains(' ') || line.contains('-');
+            if only_num && separated {
+                if let Some(no) = pick_number(line, 6, 11) {
+                    inv.meeting_no = Some(no);
+                    break;
+                }
             }
         }
     }
@@ -283,6 +324,17 @@ fn find_url(line: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// 像 `21:30-22:00` / `21:30 - 22:00` / `21:30—22:00` 这样的时间区间。
+fn looks_like_time_range(s: &str) -> bool {
+    let t = s.trim();
+    let Some((h, m)) = t.split_once(':') else { return false };
+    if h.is_empty() || !h.chars().all(|c| c.is_ascii_digit()) || h.len() > 2 {
+        return false;
+    }
+    let minute_ok = m.chars().take(2).count() == 2 && m.chars().take(2).all(|c| c.is_ascii_digit());
+    minute_ok && (t.contains('-') || t.contains('～') || t.contains('—'))
 }
 
 fn is_cjk(c: char) -> bool {
@@ -413,5 +465,52 @@ mod tests {
             }
             other => panic!("卡片式应该给「手动入会」，实际 {other:?}"),
         }
+    }
+
+    /// 第三种格式：微信里的快捷会议号 `#腾讯会议：896-606-712,腾讯会议的`
+    #[test]
+    fn 解析腾讯会议微信快捷格式() {
+        let inv = parse("#腾讯会议：896-606-712,腾讯会议的");
+        assert_eq!(inv.client, Client::Tencent);
+        assert_eq!(inv.meeting_no.as_deref(), Some("896606712"));
+        match inv.launch() {
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "wemeet://page/join?meeting_code=896606712")
+            }
+            other => panic!("腾讯会议带号应走 wemeet 深链，实际 {other:?}"),
+        }
+    }
+
+    /// 第三种格式的 IM 卡片：主题单独一行、时间跨两行、号带空格
+    #[test]
+    fn 解析腾讯会议卡片_时间跨行() {
+        let card = "形而上学预定的会议
+会议时间:2026/11/29
+21:30-22:00
+会议号:896 606 712
+腾讯会议";
+        let inv = parse(card);
+        assert_eq!(inv.client, Client::Tencent);
+        assert_eq!(inv.meeting_no.as_deref(), Some("896606712"));
+        assert_eq!(inv.subject.as_deref(), Some("形而上学预定的会议"));
+        let t = inv.time_text.as_deref().unwrap_or("");
+        assert!(t.contains("2026/11/29") && t.contains("21:30-22:00"), "时间两行要合并，实际 {t:?}");
+    }
+
+    /// 第三种格式的手机截图（无「会议号：」键，号独占一行）
+    #[test]
+    fn 解析腾讯会议手机截图文本() {
+        let shot = "形而上学预定的会议
+896 606 712
+21:30 - 22:00
+2026年11月29日 (GMT+08:00) 2026年11月29日
+前往「腾讯会议App-头像-扫一扫」扫码入会
+腾讯会议";
+        let inv = parse(shot);
+        assert_eq!(inv.client, Client::Tencent);
+        assert_eq!(inv.meeting_no.as_deref(), Some("896606712"), "号独占一行也要认出来");
+        assert_eq!(inv.subject.as_deref(), Some("形而上学预定的会议"));
+        let t = inv.time_text.as_deref().unwrap_or("");
+        assert!(t.contains("21:30"), "时间区间要留下，实际 {t:?}");
     }
 }
