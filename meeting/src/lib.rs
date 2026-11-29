@@ -1,0 +1,379 @@
+//! 会议邀请文本 / 链接的解析（M5.5「一键入会」的第一块）。
+//!
+//! 输入是企业 IM / 短信里复制出来的一整段邀请，或者一个邀请链接；
+//! 输出是「哪个客户端、会议号是多少、用什么方式唤起」。纯逻辑、零依赖、可单测。
+//!
+//! 为什么单独一个 crate：这段逻辑设置窗要用、将来的 `inklink-meeting` 进程也要用，
+//! 而且它跟 Windows API 一点关系都没有 —— 独立成 crate 最好测、也最容易被复用。
+//!
+//! 实测样本（2026-11-29，移动会议）：
+//! ```text
+//! 13735881123邀请您参加移动会议
+//! 会议主题：137****1123发起的会议
+//! 会议时间：2026-11-29 21:20 (GMT+08:00) 北京, 重庆, 香港特别行政区, 乌鲁木齐, 台北
+//! 移动会议：376285390
+//! 参会链接：https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD
+//! 点击链接，进入H5邀请页面。
+//! ```
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Client {
+    Unknown,
+    /// 中国移动「移动会议 / 云视讯」
+    Yunshixun,
+    /// 腾讯会议
+    Tencent,
+    /// Zoom
+    Zoom,
+    /// 飞书
+    Feishu,
+    /// 钉钉
+    DingTalk,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Client::Unknown
+    }
+}
+
+impl Client {
+    pub fn label(self) -> &'static str {
+        match self {
+            Client::Unknown => "未知客户端",
+            Client::Yunshixun => "移动会议（云视讯）",
+            Client::Tencent => "腾讯会议",
+            Client::Zoom => "Zoom",
+            Client::Feishu => "飞书",
+            Client::DingTalk => "钉钉",
+        }
+    }
+
+    /// 按邀请链接的域名判断。返回 None 表示这个域名不认识。
+    pub fn from_host(host: &str) -> Option<Client> {
+        let h = host.to_ascii_lowercase();
+        if h.contains("125339.com.cn") || h.contains("yunshixun") {
+            return Some(Client::Yunshixun);
+        }
+        if h.contains("meeting.tencent.com") || h.contains("wemeet") || h.contains("tencent") {
+            return Some(Client::Tencent);
+        }
+        if h.contains("zoom.us") || h.contains("zoom.com") {
+            return Some(Client::Zoom);
+        }
+        if h.contains("feishu.cn") || h.contains("larksuite") || h.contains("lark") {
+            return Some(Client::Feishu);
+        }
+        if h.contains("dingtalk") {
+            return Some(Client::DingTalk);
+        }
+        None
+    }
+
+    /// 没有链接时按文字里的关键词猜（邀请文本里一般都会写客户端名字）。
+    pub fn from_keywords(text: &str) -> Option<Client> {
+        if text.contains("移动会议") || text.contains("云视讯") {
+            return Some(Client::Yunshixun);
+        }
+        if text.contains("腾讯会议") || text.contains("wemeet") {
+            return Some(Client::Tencent);
+        }
+        if text.to_ascii_lowercase().contains("zoom") {
+            return Some(Client::Zoom);
+        }
+        if text.contains("飞书") {
+            return Some(Client::Feishu);
+        }
+        if text.contains("钉钉") {
+            return Some(Client::DingTalk);
+        }
+        None
+    }
+}
+
+/// 一行邀请文本里能抽出来的东西。字段全部 `Option`：能抽到就填，抽不到不编。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Invite {
+    pub client: Client,
+    /// 会议号（纯数字，去掉了空格和分隔符）
+    pub meeting_no: Option<String>,
+    /// 邀请链接（H5 邀请页或客户端深链）
+    pub url: Option<String>,
+    pub subject: Option<String>,
+    /// 会议时间的原文（不解析成时间点：时区写法五花八门，原文最可靠）
+    pub time_text: Option<String>,
+    /// 发起人：手机号，或者"XX发起的会议"里的 XX
+    pub organizer: Option<String>,
+}
+
+/// 怎么把用户送进会议。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// 客户端支持的深链协议，直接唤起并带会议号
+    Protocol { target: String, why: &'static str },
+    /// 只能打开邀请页（H5 / 落地页），由页面再唤起客户端
+    Url { target: String, why: &'static str },
+}
+
+impl Invite {
+    /// 给出唤起方式。故意做成"能直接带号就带号，不能就交给页面"：
+    /// 深链参数各家不同且会变，写错会静默失败，所以只对**已知可用**的两种生成深链。
+    pub fn launch(&self) -> Option<Launch> {
+        let no = self.meeting_no.as_deref();
+        match self.client {
+            Client::Tencent => match no {
+                Some(no) => Some(Launch::Protocol {
+                    target: format!("wemeet://page/join?meeting_code={no}"),
+                    why: "腾讯会议官方深链，带会议号直接入会",
+                }),
+                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+            },
+            Client::Zoom => match no {
+                Some(no) => Some(Launch::Protocol {
+                    target: format!("zoommtg://zoom.us/join?confno={no}"),
+                    why: "Zoom 官方深链",
+                }),
+                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+            },
+            // 移动会议 / 飞书 / 钉钉：深链格式还没实测，先老实用邀请页，别猜
+            _ => self.url.clone().map(|u| Launch::Url { target: u, why: "深链未实测，交给邀请页唤起客户端" }),
+        }
+    }
+}
+
+/// 从任意文本里解析邀请信息。粘一整段、只粘一个链接、粘一行都行。
+pub fn parse(text: &str) -> Invite {
+    let mut inv = Invite::default();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if inv.subject.is_none() {
+            if let Some(v) = take_after_key(line, &["会议主题", "主题"]) {
+                inv.subject = Some(v);
+            }
+        }
+        if inv.time_text.is_none() {
+            if let Some(v) = take_after_key(line, &["会议时间", "时间"]) {
+                inv.time_text = Some(v);
+            }
+        }
+        if inv.meeting_no.is_none() {
+            // 「移动会议：376285390」「会议号：123456789」「会议 ID：123 456 7890」
+            for key in [
+                "移动会议", "会议号", "会议 ID", "会议ID", "会议id", "Meeting ID", "meeting id",
+            ] {
+                if let Some(v) = take_after_key(line, &[key]) {
+                    if let Some(no) = pick_number(&v, 6, 12) {
+                        inv.meeting_no = Some(no);
+                        break;
+                    }
+                }
+            }
+        }
+        if inv.organizer.is_none() {
+            if let Some(v) = organizer_of(line) {
+                inv.organizer = Some(v);
+            }
+        }
+        if inv.url.is_none() {
+            if let Some(u) = find_url(line) {
+                inv.url = Some(u);
+            }
+        }
+    }
+
+    // 客户端：域名优先，其次文字关键词
+    if let Some(host) = inv.url.as_deref().and_then(host_of) {
+        if let Some(c) = Client::from_host(&host) {
+            inv.client = c;
+        }
+    }
+    if inv.client == Client::Unknown {
+        if let Some(c) = Client::from_keywords(text) {
+            inv.client = c;
+        }
+    }
+
+    // 会议号兜底：从链接路径里抠（/j/123456789、/share/376285390、confno=…）
+    if inv.meeting_no.is_none() {
+        if let Some(u) = inv.url.as_deref() {
+            inv.meeting_no = number_from_url(u);
+        }
+    }
+
+    inv
+}
+
+/// `键：值` / `键:值` 里取冒号后面的部分（冒号可能是全角）。
+fn take_after_key<'a>(line: &'a str, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        let Some(pos) = line.find(key) else { continue };
+        let rest = &line[pos + key.len()..];
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix('：').or_else(|| rest.strip_prefix(':'))?;
+        let v = rest.trim();
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// 从一段文字里取第一个合法长度的数字串（去掉空格、连字符、括号）。
+fn pick_number(s: &str, min: usize, max: usize) -> Option<String> {
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    if (min..=max).contains(&digits.len()) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+/// 「13735881123邀请您参加移动会议」→ 手机号；「张三邀请您…」→ 张三。
+fn organizer_of(line: &str) -> Option<String> {
+    let pos = line.find("邀请您参加").or_else(|| line.find("邀请你参加"))?;
+    let head = line[..pos].trim();
+    if head.is_empty() || head.chars().count() > 20 {
+        return None;
+    }
+    Some(head.to_string())
+}
+
+/// 行内第一个 http(s) 链接。中文标点会中断链接，末尾的标点要剪掉。
+fn find_url(line: &str) -> Option<String> {
+    let start = [("https://", 0usize), ("http://", 0)]
+        .iter()
+        .filter_map(|(p, _)| line.find(p))
+        .min()?;
+    let mut end = start;
+    for (i, c) in line[start..].char_indices() {
+        let stop = c.is_whitespace() || is_cjk(c) || matches!(c, '。' | '，' | '、' | '）' | '」' | '』' | '"' | '\'' | '“' | '”');
+        if stop {
+            break;
+        }
+        end = start + i + c.len_utf8();
+    }
+    let mut url = line[start..end].to_string();
+    while url.ends_with(['.', ',', ';', ')', ']']) {
+        url.pop();
+    }
+    if url.len() > "https://".len() {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    let n = c as u32;
+    (0x4e00..=0x9fff).contains(&n)
+}
+/// 从 URL 里取 host（小写，不带端口）。
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, r)| r)?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.split('@').next_back()?; // 去掉可能的 user@
+    Some(host.split(':').next()?.to_ascii_lowercase())
+}
+
+/// 链接路径里的会议号：Zoom `/j/123456789`、云视讯 `/share/376285390`、`confno=`、`meeting_code=`。
+fn number_from_url(url: &str) -> Option<String> {
+    for key in ["/j/", "/share/", "confno=", "meeting_code=", "meetingCode="] {
+        let Some(pos) = url.find(key) else { continue };
+        let rest = &url[pos + key.len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if (6..=12).contains(&digits.len()) {
+            return Some(digits);
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 用户 2026-11-29 提供的真实样本（移动会议）。解析错了这里最先红。
+    const REAL_YUNSHIXUN: &str = "13735881123邀请您参加移动会议
+会议主题：137****1123发起的会议
+会议时间：2026-11-29 21:20 (GMT+08:00) 北京, 重庆, 香港特别行政区, 乌鲁木齐, 台北
+移动会议：376285390
+参会链接：https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD
+点击链接，进入H5邀请页面。";
+
+    #[test]
+    fn 解析移动会议的真实邀请() {
+        let inv = parse(REAL_YUNSHIXUN);
+        assert_eq!(inv.client, Client::Yunshixun);
+        assert_eq!(inv.meeting_no.as_deref(), Some("376285390"));
+        assert_eq!(inv.subject.as_deref(), Some("137****1123发起的会议"));
+        assert_eq!(inv.organizer.as_deref(), Some("13735881123"));
+        assert!(
+            inv.time_text.as_deref().unwrap_or("").starts_with("2026-11-29 21:20"),
+            "时间原文要留下来：{:?}",
+            inv.time_text
+        );
+        assert_eq!(
+            inv.url.as_deref(),
+            Some("https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD")
+        );
+        // 深链没实测过 -> 只能交给邀请页
+        match inv.launch() {
+            Some(Launch::Url { target, .. }) => assert!(target.contains("125339.com.cn")),
+            other => panic!("移动会议应该走邀请页，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 只粘一个链接也能认出来() {
+        let inv = parse("https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD");
+        assert_eq!(inv.client, Client::Yunshixun);
+        assert_eq!(inv.meeting_no.as_deref(), Some("376285390"), "会议号从 /share/ 兜底");
+        assert!(inv.subject.is_none());
+    }
+
+    #[test]
+    fn 腾讯会議带会议号走官方深链() {
+        let inv = parse("腾讯会议\n会议号：123456789\n点击链接入会：https://meeting.tencent.com/dm/AbCdEfGh");
+        assert_eq!(inv.client, Client::Tencent);
+        assert_eq!(inv.meeting_no.as_deref(), Some("123456789"));
+        match inv.launch() {
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "wemeet://page/join?meeting_code=123456789")
+            }
+            other => panic!("应该走腾讯官方深链，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 腾讯短链没有会议号就打开邀请页() {
+        let inv = parse("https://meeting.tencent.com/dm/AbCdEfGh");
+        assert_eq!(inv.client, Client::Tencent);
+        assert!(inv.meeting_no.is_none(), "短链里没有数字号，别瞎编");
+        assert!(matches!(inv.launch(), Some(Launch::Url { .. })));
+    }
+
+    #[test]
+    fn zoom_会议号里的空格要清掉() {
+        let inv = parse("Zoom 会议\n会议 ID：123 456 7890\nhttps://zoom.us/j/1234567890");
+        assert_eq!(inv.client, Client::Zoom);
+        assert_eq!(inv.meeting_no.as_deref(), Some("1234567890"));
+        match inv.launch() {
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "zoommtg://zoom.us/join?confno=1234567890")
+            }
+            other => panic!("应该走 zoommtg，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 不是邀请的文本不要硬解析() {
+        let inv = parse("今天晚上吃什么？张三说去吃面。");
+        assert_eq!(inv.client, Client::Unknown);
+        assert!(inv.meeting_no.is_none());
+        assert!(inv.launch().is_none(), "没链接没号码，不能给出唤起方式");
+    }
+}

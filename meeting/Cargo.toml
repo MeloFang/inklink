@@ -1,0 +1,20 @@
+[package]
+name = "inklink-meeting"
+version = "2.2.22"
+edition = "2021"
+description = "inklink 的会议邀请解析与入会前置逻辑（M5.5）"
+
+[lib]
+name = "inklink_meeting"
+path = "src/lib.rs"
+
+[[bin]]
+name = "inklink-meeting"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
