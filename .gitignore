@@ -110,3 +110,6 @@ msg.txt
 /ui/settings-*.png
 # 部署脚本临时输出
 /_deploy.*
+
+# 会议解析探针的构建产物
+/meeting/target/
