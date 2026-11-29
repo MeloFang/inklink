@@ -137,7 +137,16 @@ impl Invite {
                 }),
                 None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
             },
-            // 移动会议 / 飞书 / 钉钉：深链格式还没实测，先老实用邀请页，别猜
+            // 移动会议：深链是从 H5 页面上抓到的真实格式（2026-11-29 实测），参数是 num 不是 meetingId。
+            // 末尾那个 `&` 是页面原样发的，跟着保留，免得对面解析器挑剔。
+            Client::Yunshixun => match no {
+                Some(no) => Some(Launch::Protocol {
+                    target: format!("ysx://com.zhongtai.ysx/app/callup?num={no}&"),
+                    why: "移动会议真实深链（从 H5 页抓包，非猜测）",
+                }),
+                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+            },
+            // 飞书 / 钉钉：深链格式还没实测，先老实用邀请页，别猜
             _ => match (&self.url, no) {
                 (Some(u), _) => Some(Launch::Url {
                     target: u.clone(),
@@ -389,10 +398,12 @@ mod tests {
             inv.url.as_deref(),
             Some("https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD")
         );
-        // 深链没实测过 -> 只能交给邀请页
+        // 深链是从 H5 抓到的真实格式
         match inv.launch() {
-            Some(Launch::Url { target, .. }) => assert!(target.contains("125339.com.cn")),
-            other => panic!("移动会议应该走邀请页，实际 {other:?}"),
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "ysx://com.zhongtai.ysx/app/callup?num=376285390&")
+            }
+            other => panic!("移动会议应该走 ysx 深链，实际 {other:?}"),
         }
     }
 
@@ -458,12 +469,12 @@ mod tests {
         assert_eq!(inv.meeting_no.as_deref(), Some("376285390"), "卡片里的号是空格分组的");
         assert_eq!(inv.subject.as_deref(), Some("137****1123发起的会议"));
         assert!(inv.url.is_none(), "这种卡片里没有链接");
+        // 拿到 ysx 真实深链之后，只有号也能直达
         match inv.launch() {
-            Some(Launch::Manual { client, meeting_no, .. }) => {
-                assert_eq!(client, Client::Yunshixun);
-                assert_eq!(meeting_no, "376285390");
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "ysx://com.zhongtai.ysx/app/callup?num=376285390&")
             }
-            other => panic!("卡片式应该给「手动入会」，实际 {other:?}"),
+            other => panic!("卡片式有号应走 ysx 深链，实际 {other:?}"),
         }
     }
 
@@ -535,6 +546,11 @@ mod tests {
             "链接要原样保留：{:?}",
             inv.url
         );
-        assert!(matches!(inv.launch(), Some(Launch::Url { .. })));
+        match inv.launch() {
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "ysx://com.zhongtai.ysx/app/callup?num=371259500&")
+            }
+            other => panic!("有号就该走 ysx 深链，实际 {other:?}"),
+        }
     }
 }

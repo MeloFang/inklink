@@ -1451,11 +1451,22 @@ FunASR 是阿里开源的识别全家桶（Apache-2.0 / MIT，可商用），中
 |:---|:---|:---|
 | 腾讯会议 | `wemeet://page/join?meeting_code=<号>` | ✅ 已生成（解析器实测输出），**还没点过真链接** |
 | Zoom | `zoommtg://zoom.us/join?confno=<号>` | 格式已知，**未在本机实测** |
-| 移动会议（云视讯） | 未知 | 走邀请页 `/share/<号>`，待找客户端深链 |
+| 移动会议（云视讯） | `ysx://com.zhongtai.ysx/app/callup?num=<号>&` | ✅ **已实测抓包**（2026-11-29）：参数是 `num`，**不是** `meetingId`/`confId`（那两个试过，只会把首页叫出来） |
 | 飞书 / 钉钉 | 未知 | 走邀请页 |
 
 规则：**只有实测通过的才生成深链**，其余一律交给邀请页 —— 深链写错是静默失败，
 用户只会看到"点了没反应"，比打开一个网页还糟。
+
+**怎么抓到一个新客户端的深链（这次用的方法，下次直接复用）**
+
+1. 用 agent 浏览器打开邀请 H5 页，点「加入会议」→ 会跳到 `share_waitingLaunch/<号>` 页；
+2. 在那页注一个 hook：把 `window.open` / `location.assign` / `HTMLAnchorElement.prototype.click` 包一层，
+   记录传进来的 URL；
+3. 点「启动会议」——H5 就是用 `window.open('ysx://…')` 唤起客户端的，hook 立刻打出完整深链；
+4. 拿这条 URL 用 `Start-Process` 轰一次，看客户端窗口/网络连接（媒体端口有流量 = 真进会了）。
+
+移动会议这次抓到的就是 `ysx://com.zhongtai.ysx/app/callup?num=371259500&`。
+末尾那个 `&` 是页面原样发的，生成时一并保留。
 
 **已落地的最小件**：`meeting/` 独立 crate（`inklink-meeting.exe`）。
 粘文本/文件/链接 → 打印抽取结果与唤起方式；默认演练，加 `--launch` 才真的打开。
