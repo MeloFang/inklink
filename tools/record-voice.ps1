@@ -7,12 +7,23 @@
 #       也可以给 -Seconds 设上限。
 param(
     [ValidateSet('mic', 'loopback')][string]$Source = 'mic',
-    [string]$Out = (Join-Path $env:LOCALAPPDATA 'inklink\record.wav'),
+    [string]$Out = '',
     [int]$Seconds = 0,
     [string]$StopFile = (Join-Path $env:LOCALAPPDATA 'inklink\rec.stop')
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 不传 -Out 时自己定：设置窗里的「录音目录」优先，否则 %LOCALAPPDATA%\inklink\record
+if (-not $Out) {
+    $dir = Join-Path $env:LOCALAPPDATA 'inklink\record'
+    try {
+        $cfg = Get-ItemProperty 'HKCU:\Software\inklink\Config' -Name RecordDir -ErrorAction Stop
+        if ($cfg.RecordDir -and $cfg.RecordDir.Trim()) { $dir = $cfg.RecordDir.Trim() }
+    } catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $Out = Join-Path $dir "rec-$stamp.wav"
+}
 if (-not (Test-Path (Split-Path $Out -Parent))) { New-Item -ItemType Directory -Path (Split-Path $Out -Parent) -Force | Out-Null }
 Remove-Item $StopFile -ErrorAction SilentlyContinue
 

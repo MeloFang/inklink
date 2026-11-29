@@ -1477,6 +1477,10 @@ FunASR 是阿里开源的识别全家桶（Apache-2.0 / MIT，可商用），中
 
 - **线上会议**：一个多行输入框（粘整段邀请）+「解析并入会」按钮 → 调 `inklink-meeting.exe --launch`，
   状态行回显"客户端 / 目标 / 已唤起"；
+- **浮条第 5 格「录音」**（2026-11-30）：AI 和 ☰ 之间加一个话筒格，点一下开始用麦克风录、
+  再点一下停；录音中话筒变红并在右上角点一个实心点。状态靠 `%LOCALAPPDATA%\inklink\recording.on`
+  这个文件跨进程共享（浮条在每个宿主里都有一份，只有磁盘标记能让大家看到同一个状态），
+  录制脚本仍是 `record-voice.ps1`（不需要 DLL 里起线程，符合 ADR-0006）。
 - **线下会议**：「录音目录」输入框（留空 = `%LOCALAPPDATA%\inklink\record`，可填任意绝对路径，
   存 `HKCU\Software\inklink\Config\RecordDir`）+「开始录音 / 停止录音」toggle
   （`record-voice.ps1`，WASAPI 默认麦克风）+「转写录音」（后台跑 `asr-sensevoice.py`，同目录出 `.md`）。

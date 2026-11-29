@@ -149,6 +149,8 @@ const W_MODE: i32 = 34;
 const W_PUNCT: i32 = 34;
 /// AI 三格（翻译/改写/续写）：亮暗切换挪进 ☰ 菜单，这里换成 AI 的快捷入口。
 const W_AI: i32 = 38;
+/// 录音格（线下会议）。放在 AI 和 ☰ 之间。
+const W_REC: i32 = 30;
 const W_MENU: i32 = 30;
 
 // COLORREF 是 0x00BBGGRR（低字节是红）
@@ -212,7 +214,7 @@ fn scale(v: i32) -> i32 {
 ///
 /// 品牌标和第一格状态之间多留一道竖线（`SEP_W` 宽，两边各 `SEP_GAP`），
 /// 和搜狗浮条一样给"品牌 | 状态"一个视觉分隔。竖线本身不是可点区域。
-fn item_rects() -> [RECT; 5] {
+fn item_rects() -> [RECT; 6] {
     let pad = scale(PAD);
     let gap = scale(GAP);
     let h = scale(ITEM_H);
@@ -222,6 +224,7 @@ fn item_rects() -> [RECT; 5] {
         scale(W_MODE),
         scale(W_PUNCT),
         scale(W_AI),
+        scale(W_REC),
         scale(W_MENU),
     ];
     let mut rects = [RECT {
@@ -229,7 +232,7 @@ fn item_rects() -> [RECT; 5] {
         top: 0,
         right: 0,
         bottom: 0,
-    }; 5];
+    }; 6];
     let mut x = pad;
     for (i, w) in widths.iter().enumerate() {
         rects[i] = RECT {
@@ -248,7 +251,7 @@ fn item_rects() -> [RECT; 5] {
 
 /// 浮条本体的大小（不含外圈彩光的边）。
 fn window_size() -> (i32, i32) {
-    let last = item_rects()[4];
+    let last = item_rects()[5];
     let pad = scale(PAD);
     (last.right + pad, last.bottom + pad)
 }
@@ -305,6 +308,78 @@ fn hit_test(x: i32, y: i32) -> i32 {
         }
     }
     -1
+}
+
+// ── 录音（线下会议）────────────────────────────────────────────
+// 状态用文件跨进程共享：浮条在每个宿主进程里都有一份，只有磁盘上的标记能让大家一致。
+
+fn inklink_local() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    base.join("inklink")
+}
+
+fn recording_on() -> bool {
+    inklink_local().join("recording.on").exists()
+}
+
+fn rec_stop_file() -> std::path::PathBuf {
+    inklink_local().join("rec.stop")
+}
+
+/// 点浮条录音格：开 / 停。
+///
+/// 铁律：DLL 里不跑线程，这里只做两件事 —— 写/删状态文件、spawn 一个脚本进程。
+/// 真正的采集在 `record-voice.ps1` 里（WASAPI），录音状态靠文件跨进程共享。
+fn toggle_recording(hwnd: HWND) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let on = inklink_local().join("recording.on");
+    let stop = rec_stop_file();
+    if on.exists() {
+        let _ = std::fs::write(&stop, b"stop");
+        let _ = std::fs::remove_file(&on);
+        crate::log_line("bar: recording stop");
+    } else {
+        let Some(dir) = on.parent() else { return };
+        let _ = std::fs::create_dir_all(dir);
+        let dll = crate::registry::dll_path();
+        let Some(exe_dir) = std::path::Path::new(&dll).parent() else {
+            return;
+        };
+        let script = exe_dir.join("record-voice.ps1");
+        if !script.is_file() {
+            crate::log_line("bar: record-voice.ps1 missing");
+            return;
+        }
+        let _ = std::fs::remove_file(&stop);
+        let spawned = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script)
+            .arg("-Source")
+            .arg("mic")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn();
+        match spawned {
+            Ok(_) => {
+                let _ = std::fs::write(&on, b"1");
+                crate::log_line("bar: recording start");
+            }
+            Err(e) => crate::log_line(&format!("bar: recording spawn failed: {e}")),
+        }
+    }
+    redraw(hwnd);
 }
 
 /// 重画整条并交给系统合成（分层窗口没有 `WM_PAINT` 那一套，改了状态就直接调这个）。
@@ -1743,8 +1818,52 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
         font,
     );
 
-    // 第五格：菜单。
-    draw_menu_glyph(hdc, &rects[4], pal.text);
+    // 第五格：录音（线下会议）。离线 = 灰色话筒，录音中 = 红色话筒 + 红点。
+    // 状态靠 `%LOCALAPPDATA%\inklink\recording.on` 这个文件跨进程共享：
+    // 浮条在每个宿主进程里都有一份，只有文件能让大家看到同一个状态。
+    let rec_on = recording_on();
+    let rec_color = if rec_on { 0x002020E0 } else { pal.dim };
+    let cell = rects[4];
+    let cx = (cell.left + cell.right) / 2;
+    let cy = (cell.top + cell.bottom) / 2;
+    let bw = scale(3);
+    let bh = scale(5);
+    // 话筒主体
+    let body = RECT {
+        left: cx - bw,
+        top: cy - bh,
+        right: cx + bw,
+        bottom: cy + scale(1),
+    };
+    fill_rect(hdc, &body, rec_color);
+    // 支架：竖杆 + 底座
+    let stem = RECT {
+        left: cx,
+        top: body.bottom,
+        right: cx + scale(1),
+        bottom: body.bottom + scale(3),
+    };
+    fill_rect(hdc, &stem, rec_color);
+    let base = RECT {
+        left: cx - bw,
+        top: stem.bottom,
+        right: cx + bw,
+        bottom: stem.bottom + scale(1),
+    };
+    fill_rect(hdc, &base, rec_color);
+    if rec_on {
+        // 录音中：右上角一个实心点，光看颜色对色弱用户不够
+        let dot = RECT {
+            left: cell.right - scale(7),
+            top: cell.top + scale(4),
+            right: cell.right - scale(4),
+            bottom: cell.top + scale(7),
+        };
+        fill_rect(hdc, &dot, 0x002020E0);
+    }
+
+    // 第六格：菜单。
+    draw_menu_glyph(hdc, &rects[5], pal.text);
 
     // 状态字盖住整条（AI 处理中 / 失败）。放在 apply_frame 之前：
     // 圆角外的那几个像素必须保持透明，否则窗口会露出方形底。
@@ -2193,7 +2312,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 match pressed {
                     // 品牌标 / 最右格：等同点 ☰（投递到队列，不在这里直接弹）
-                    0 | 4 => {
+                    0 | 5 => {
                         PostMessageW(hwnd, WM_OPEN_MENU, 0, 0);
                     }
                     1 => toggle_mode(hwnd),
@@ -2206,6 +2325,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             crate::log_line("bar: AI cell ignored (disabled)");
                         }
                     }
+                    // 录音格：线下会议用麦克风录，再点一次停
+                    4 => toggle_recording(hwnd),
                     _ => {}
                 }
             }
@@ -4260,7 +4381,7 @@ mod tests {
     #[test]
     fn 窗口尺寸等于最后一格右边加内边距() {
         let (w, h) = window_size();
-        let last = item_rects()[4];
+        let last = item_rects()[5];
         let pad = scale(PAD);
         assert_eq!(w, last.right + pad);
         assert_eq!(h, last.bottom + pad);
@@ -4275,7 +4396,7 @@ mod tests {
             assert_eq!(hit_test(cx, cy), i as i32, "第 {i} 格左上角内侧");
         }
         assert_eq!(hit_test(-5, -5), -1, "负坐标不该命中");
-        let last = rects[4];
+        let last = rects[5];
         assert_eq!(
             hit_test(last.right + 5, last.top + 1),
             -1,
