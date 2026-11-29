@@ -513,4 +513,28 @@ mod tests {
         let t = inv.time_text.as_deref().unwrap_or("");
         assert!(t.contains("21:30"), "时间区间要留下，实际 {t:?}");
     }
+
+    /// 2026-11-29 22:14 的真实样本：同一套格式，但主题是「快速会议」。
+    /// 这条故意不做任何代码改动 —— 用来证明解析器是"抽字段"，不是背样本。
+    #[test]
+    fn 解析移动会议_快速会议变体() {
+        let inv = parse(
+            "13735881123邀请您参加移动会议
+会议主题：137****1123发起的快速会议
+会议时间：2026-11-29 22:14 (GMT+08:00) 北京, 重庆, 香港特别行政区, 乌鲁木齐, 台北
+移动会议：371259500
+参会链接：https://yunshixun.125339.com.cn/share/371259500?xlocation=PROD
+点击链接，进入H5邀请页面。",
+        );
+        assert_eq!(inv.client, Client::Yunshixun);
+        assert_eq!(inv.meeting_no.as_deref(), Some("371259500"));
+        assert_eq!(inv.subject.as_deref(), Some("137****1123发起的快速会议"));
+        assert_eq!(inv.organizer.as_deref(), Some("13735881123"));
+        assert!(
+            inv.url.as_deref().unwrap_or("").ends_with("/share/371259500?xlocation=PROD"),
+            "链接要原样保留：{:?}",
+            inv.url
+        );
+        assert!(matches!(inv.launch(), Some(Launch::Url { .. })));
+    }
 }
