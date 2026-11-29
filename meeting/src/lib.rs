@@ -177,7 +177,7 @@ pub fn parse(text: &str) -> Invite {
         if inv.subject.is_none() {
             if let Some(v) = take_after_key(line, &["会议主题", "主题"]) {
                 inv.subject = Some(v);
-            } else if line.ends_with("的会议") && line.chars().count() <= 40 {
+            } else if is_subject_line(line) {
                 // IM 卡片式邀请没有「会议主题：」这个键，标题就单独一行
                 inv.subject = Some(line.to_string());
             }
@@ -335,6 +335,33 @@ fn find_url(line: &str) -> Option<String> {
     }
 }
 
+/// 这一行像不像"会议标题"（IM 卡片往往把标题单独放一行）。
+///
+/// 收敛条件都来自实测样本：`形而上的快速会议`、`137****1123发起的快速会议`、
+/// `形而上学预定的会议` 要收；`腾讯会议`（客户端名）、`会议已经开始，请尽快加入会议`
+/// （状态提示）不能收。
+fn is_subject_line(line: &str) -> bool {
+    const CLIENT_WORDS: [&str; 5] = ["腾讯会议", "移动会议", "云视讯", "飞书", "钉钉"];
+    const NOISE: [&str; 8] = ["请", "点击", "立即", "已经", "加入", "链接", "开始", "主题"];
+    let t = line.trim();
+    if t.chars().count() > 20 || !t.ends_with("会议") {
+        return false;
+    }
+    if CLIENT_WORDS.contains(&t) {
+        return false;
+    }
+    if NOISE.iter().any(|w| t.contains(w)) {
+        return false;
+    }
+    // 号码不一定被脱敏：`137****1123发起的会议` 带数字，但它确实是标题；
+    // 其它带数字的（时间、会议号）不算。
+    let has_digits = t.chars().any(|c| c.is_ascii_digit());
+    let phone_style = t.ends_with("的会议") && (t.contains("发起") || t.contains("预定"));
+    if has_digits && !phone_style {
+        return false;
+    }
+    true
+}
 /// 像 `21:30-22:00` / `21:30 - 22:00` / `21:30—22:00` 这样的时间区间。
 fn looks_like_time_range(s: &str) -> bool {
     let t = s.trim();
@@ -551,6 +578,26 @@ mod tests {
                 assert_eq!(target, "ysx://com.zhongtai.ysx/app/callup?num=371259500&")
             }
             other => panic!("有号就该走 ysx 深链，实际 {other:?}"),
+        }
+    }
+
+    /// 2026-11-29 22:4x 的腾讯卡片：标题是「形而上的快速会议」，第二行是状态提示。
+    /// 标题规则要收前者、别收后者（也别把「腾讯会议」当标题）。
+    #[test]
+    fn 解析腾讯会议卡片_标题不含的会议() {
+        let card = "形而上的快速会议
+会议已经开始，请尽快加入会议
+会议号:192 162 407
+腾讯会议";
+        let inv = parse(card);
+        assert_eq!(inv.client, Client::Tencent);
+        assert_eq!(inv.meeting_no.as_deref(), Some("192162407"));
+        assert_eq!(inv.subject.as_deref(), Some("形而上的快速会议"));
+        match inv.launch() {
+            Some(Launch::Protocol { target, .. }) => {
+                assert_eq!(target, "wemeet://page/join?meeting_code=192162407")
+            }
+            other => panic!("腾讯会议应走 wemeet 深链，实际 {other:?}"),
         }
     }
 }
