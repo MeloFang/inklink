@@ -1479,8 +1479,23 @@ FunASR 是阿里开源的识别全家桶（Apache-2.0 / MIT，可商用），中
 
 | 路线 | 优点 | 缺点 | 定位 |
 |:---|:---|:---|:---|
-| **WASAPI loopback（首选）** | 零第三方驱动、零配置、听感完全不变 | 只能采"正在播的声音"，客户端独占模式可能采不到 | 默认 |
+| **WASAPI loopback（首选）** | 零第三方驱动、零配置、听感完全不变 | 只能采"正在播的声音"，客户端独占模式可能采不到 | ✅ **已实测**（2026-11-29） |
 | VB-Audio 虚拟线缆（兜底） | 能精确框定"只录某一个应用"；用户已装就用 | 要装驱动、配置复杂、易配错 | 兼容 |
+
+**实测记录（2026-11-29 22:30，移动会议进行中）**：`tools\probe-loopback.ps1` 采 6 秒，
+RMS **-34.7 dBFS**、峰值 0.109 → 确实听到了会议声音（产物 `loopback-test-会议录音.wav` 可回放）。
+默认设备 = Realtek 扬声器，**没装也不需要装** VB-Cable。
+
+实现要点与踩过的坑（都试过了，别再重复）：
+
+- mix format 是 **WAVE_FORMAT_EXTENSIBLE（`wFormatTag=-2`）/ 2ch / 48kHz / 32bit float**。
+  判 float 必须看 **`wBitsPerSample == 32`**；只认 `tag == 3` 会把 float 当 16 位整数读，
+  采出来是噪声或静音（这个坑最费时间）。
+- **sounddevice 0.5.6 的 `WasapiSettings` 没有 `loopback` 参数**（报 unexpected keyword）——
+  用 Python 试会得出"做不到"的错误结论。
+- "主声音捕获驱动程序"、"CABLE Output" 都能打开，但会议声音走的是扬声器，采到**全是静音**；
+  "电脑扬声器 (Realtek HD Audio output with HAP)" 在 PortAudio 里直接 `Invalid device`。
+- 正式实现用 Rust（`wasapi` crate 或自写 COM）落进 `inklink-voice.exe`，这段 C# 探针只作参照。
 
 **边界与合规（写死，别为了"更智能"越过）**
 
