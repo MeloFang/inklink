@@ -92,6 +92,12 @@ Copy-Item (Join-Path $root 'installer\pinyin.tsv') (Join-Path $files 'pinyin.tsv
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe（先跑 tools\deploy-local.ps1 或 cargo build -p inklink-settings --release）" }
 Copy-Item $settingsExe (Join-Path $files 'inklink-settings.exe') -Force
+
+# 会议页（M5.5）的三件套：设置在 exe 同目录找它们
+$meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
+if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force }
+Copy-Item (Join-Path $root 'tools\record-voice.ps1') (Join-Path $files 'record-voice.ps1') -Force
+Copy-Item (Join-Path $root 'tools\asr-sensevoice.py') (Join-Path $files 'asr-sensevoice.py') -Force
 Write-Host '  DLL + 引擎 + 设置窗 OK'
 
 # ── 3. rime 数据 ───────────────────────────────────────────────

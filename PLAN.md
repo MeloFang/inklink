@@ -1473,6 +1473,20 @@ FunASR 是阿里开源的识别全家桶（Apache-2.0 / MIT，可商用），中
 规则：**只有实测通过的才生成深链**，其余一律交给邀请页 —— 深链写错是静默失败，
 用户只会看到"点了没反应"，比打开一个网页还糟。
 
+**界面入口（2026-11-29，已落地）**：设置窗多了一个「会议」页（第 6 个页签）：
+
+- **线上会议**：一个多行输入框（粘整段邀请）+「解析并入会」按钮 → 调 `inklink-meeting.exe --launch`，
+  状态行回显"客户端 / 目标 / 已唤起"；
+- **线下会议**：「开始录音 / 停止录音」toggle（`record-voice.ps1`，WASAPI 默认麦克风，
+  文件落 `%LOCALAPPDATA%\inklink\record\`）+「转写录音」（后台跑 `asr-sensevoice.py`，
+  同目录出 `.md`）。
+
+三件套（`inklink-meeting.exe`、`record-voice.ps1`、`asr-sensevoice.py`）由 `deploy-local.ps1`
+和 `release.ps1` 一起部署到 exe 同目录。
+
+**还差一块**：线上会议的「听记」还没接 —— 现在按钮只负责入会，录音走的是麦克风（线下）。
+线上要把同一套录音换成 loopback 源（`record-voice.ps1 -Source loopback`），并在入会后自动开始。
+
 **怎么抓到一个新客户端的深链（这次用的方法，下次直接复用）**
 
 1. 用 agent 浏览器打开邀请 H5 页，点「加入会议」→ 会跳到 `share_waitingLaunch/<号>` 页；

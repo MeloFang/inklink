@@ -51,6 +51,11 @@ const ID_AI_MODEL: usize = 108;
 const ID_AI_PROVIDER: usize = 111;
 const ID_HINT: usize = 113;
 const ID_AI_KEY: usize = 112;
+/// 会议页：邀请框、入会、线下录音开关、转写。
+const ID_MEETING_INVITE: usize = 120;
+const ID_MEETING_JOIN: usize = 121;
+const ID_REC_TOGGLE: usize = 122;
+const ID_REC_TRANSCRIBE: usize = 123;
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
 const AI_PROVIDERS: &[&str] = &["ollama", "openai"];
@@ -84,14 +89,15 @@ thread_local! {
 /// 页签按钮的 ID：2001..2006，顺序就是页序。
 const ID_TAB_FIRST: usize = 2001;
 /// 六页的标题。改顺序要连带改 `build_ui` 里每个控件挂在哪一页。
-const PAGE_TITLES: [&str; 6] = ["输入", "外观", "学习", "词库", "AI", "关于"];
+const PAGE_TITLES: [&str; 7] = ["输入", "外观", "学习", "词库", "AI", "会议", "关于"];
 const PAGE_COUNT: usize = PAGE_TITLES.len();
 const PAGE_INPUT: usize = 0;
 const PAGE_LOOK: usize = 1;
 const PAGE_LEARN: usize = 2;
 const PAGE_CORPUS: usize = 3;
 const PAGE_AI: usize = 4;
-const PAGE_ABOUT: usize = 5;
+const PAGE_MEETING: usize = 5;
+const PAGE_ABOUT: usize = 6;
 
 /// 客户区大小：按控件最多的 AI 页定，切页不改窗口大小。
 const CLIENT_W: i32 = 600;
@@ -123,6 +129,8 @@ struct Ui {
     ai_key: HWND,
     hint: HWND,
     corpus: HWND,
+    meeting_invite: HWND,
+    rec_toggle: HWND,
     status: HWND,
     /// 顶部六个页签（下标 = 页序）
     tabs: Vec<HWND>,
@@ -587,13 +595,13 @@ unsafe fn build_ui(hwnd: HWND) {
         // 第一个带 WS_GROUP + WS_TABSTOP：Tab 键进到页签这一组，方向键在组内切页
         let first = if i == 0 { WS_GROUP | WS_TABSTOP } else { 0 };
         let style = first | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
-        let x = 12 + i as i32 * 96;
+        let x = 12 + i as i32 * 80;
         tabs.push(make(
             None,
             "BUTTON",
             t,
             style,
-            (x, 12, 90, 28),
+            (x, 12, 78, 28),
             ID_TAB_FIRST + i,
         ));
     }
@@ -750,7 +758,44 @@ unsafe fn build_ui(hwnd: HWND) {
         "生效时机：下一次 AI 请求。点「保存」后，下次在浮条里点翻译 / 改写 / 续写就用新设置。",
     );
 
-    // ── 6 关于 ────────────────────────────────────────────
+    // ── 6 会议 ────────────────────────────────────────────
+    // 线上：粘邀请 → 唤起客户端；线下：麦克风录音 → 会后转写。
+    // 这一页没有要保存的配置，所以不参与 load_config / read_form。
+    let p = PAGE_MEETING;
+    label(p, "线上会议：把邀请整段粘进来（微信/短信里的文字都行）", X0, 66, PAGE_W);
+    const ES_MULTILINE: u32 = 0x0004;
+    const ES_AUTOVSCROLL: u32 = 0x0040;
+    const WS_VSCROLL: u32 = 0x0020_0000;
+    let meeting_style = (WS_BORDER | WS_TABSTOP) as u32 | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL;
+    let meeting_invite = make(
+        Some(p),
+        "EDIT",
+        "",
+        meeting_style,
+        (X0, 88, PAGE_W, 100),
+        ID_MEETING_INVITE,
+    );
+    let _join = button(Some(p), "解析并入会", X0, 198, 116, ID_MEETING_JOIN);
+    para(
+        p,
+        "认出会议号就走客户端深链（移动会议 ysx://、腾讯会议 wemeet://）；认不出会提示手动入会。",
+        232,
+    );
+    label(
+        p,
+        "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
+        X0,
+        284,
+        PAGE_W,
+    );
+    let rec_toggle = button(Some(p), "开始录音", X0, 308, 116, ID_REC_TOGGLE);
+    let _tr = button(Some(p), "转写录音", X0 + 128, 308, 116, ID_REC_TRANSCRIBE);
+    when(
+        p,
+        "录音只在点按钮后开始，文件在 %LOCALAPPDATA%\\inklink\\record\\，不上传；转写在后台跑，完成后同目录出 .md。",
+    );
+
+    // ── 7 关于 ────────────────────────────────────────────
     let p = PAGE_ABOUT;
     label(
         p,
@@ -803,6 +848,8 @@ unsafe fn build_ui(hwnd: HWND) {
         ai_key,
         hint,
         corpus,
+        meeting_invite,
+        rec_toggle,
         status,
         tabs,
         pages: pages.into_inner(),
@@ -993,6 +1040,184 @@ fn import_all(notes: &str, exe_dir: &std::path::Path) -> String {
     msg
 }
 
+// ── 会议页（M5.5）────────────────────────────────────────────
+// 这一页只做两件事：把邀请变成"客户端入会"，把麦克风声音变成录音文件。
+// 干活的脚本随安装包放在 exe 同目录：inklink-meeting.exe / record-voice.ps1 / asr-sensevoice.py。
+
+static REC_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
+fn local_inklink_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    base.join("inklink")
+}
+
+fn record_dir() -> std::path::PathBuf {
+    local_inklink_dir().join("record")
+}
+
+fn rec_stop_file() -> std::path::PathBuf {
+    local_inklink_dir().join("rec.stop")
+}
+
+/// 多行文本框的内容（邀请可能几百字，`text_of` 的 512 缓冲不够）。
+fn text_of_long(h: HWND) -> String {
+    let mut buf = vec![0u16; 8192];
+    let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    let n = if n < 0 { 0 } else { n as usize };
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+fn exe_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_default()
+}
+
+fn on_meeting_join() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    let text = text_of_long(ui.meeting_invite);
+    if text.trim().is_empty() {
+        set_status("先把会议邀请粘到上面的框里（整段，含会议号）。");
+        return;
+    }
+    let exe = exe_dir().join("inklink-meeting.exe");
+    if !exe.is_file() {
+        set_status("找不到 inklink-meeting.exe —— 重新部署一次（tools\\deploy-local.ps1）再试。");
+        return;
+    }
+    // 命令行转义在 Windows 上很脆：邀请写临时文件，让解析器自己读
+    let inv = std::env::temp_dir().join("inklink-invite.txt");
+    if std::fs::write(&inv, text.as_bytes()).is_err() {
+        set_status("写临时文件失败，检查 %TEMP% 权限。");
+        return;
+    }
+    set_status_now("正在解析邀请并唤起客户端…");
+    match Command::new(&exe)
+        .arg(&inv)
+        .arg("--launch")
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(out) => {
+            let s = String::from_utf8_lossy(&out.stdout);
+            let mut parts: Vec<String> = Vec::new();
+            for line in s.lines() {
+                let t = line.trim();
+                if t.starts_with("客户端") || t.starts_with("目标") || t.contains("已唤起") {
+                    parts.push(t.to_string());
+                }
+            }
+            let msg = if parts.is_empty() {
+                "已发出入会请求，看看会议客户端起来没有。".to_string()
+            } else {
+                parts.join(" ｜ ")
+            };
+            set_status(&msg);
+        }
+        Err(e) => set_status(&format!("唤起失败：{e}")),
+    }
+}
+
+fn on_rec_toggle() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut slot = REC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_some() {
+        let _ = std::fs::write(rec_stop_file(), b"stop");
+        if let Some(mut c) = slot.take() {
+            let _ = c.try_wait();
+        }
+        UI.with(|u| unsafe { set_text(u.borrow().rec_toggle, "开始录音") });
+        set_status("已停止录音，文件在 %LOCALAPPDATA%\\inklink\\record\\。");
+        return;
+    }
+    let dir = record_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let script = exe_dir().join("record-voice.ps1");
+    if !script.is_file() {
+        set_status("找不到 record-voice.ps1 —— 重新部署一次再试。");
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let wav = dir.join(format!("rec-{stamp}.wav"));
+    let _ = std::fs::remove_file(rec_stop_file());
+    let child = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-Source")
+        .arg("mic")
+        .arg("-Out")
+        .arg(&wav)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match child {
+        Ok(c) => {
+            *slot = Some(c);
+            UI.with(|u| unsafe { set_text(u.borrow().rec_toggle, "停止录音") });
+            set_status("录音中…再点一次「停止录音」结束。");
+        }
+        Err(e) => set_status(&format!("录音没能启动：{e}")),
+    }
+}
+
+fn on_rec_transcribe() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let dir = record_dir();
+    let latest = std::fs::read_dir(&dir).ok().and_then(|it| {
+        it.flatten()
+            .filter(|e| e.path().extension().map(|x| x == "wav").unwrap_or(false))
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+            .map(|e| e.path())
+    });
+    let Some(wav) = latest else {
+        set_status("还没有录音文件，先点「开始录音」。");
+        return;
+    };
+    let script = exe_dir().join("asr-sensevoice.py");
+    if !script.is_file() {
+        set_status("找不到 asr-sensevoice.py —— 重新部署一次再试。");
+        return;
+    }
+    let out = wav.with_extension("md");
+    let spawned = Command::new("python")
+        .arg(&script)
+        .arg("--wav")
+        .arg(&wav)
+        .arg("--seconds")
+        .arg("7200")
+        .arg("--out")
+        .arg(&out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match spawned {
+        Ok(_) => set_status(&format!("转写已在后台开始，完成后生成：{}", out.display())),
+        Err(e) => set_status(&format!("转写没能启动（需要 python + funasr）：{e}")),
+    }
+}
+
 fn set_status(msg: &str) {
     UI.with(|u| unsafe { set_text(u.borrow().status, msg) });
 }
@@ -1078,6 +1303,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     );
                 }
                 ID_IMPORT => on_import(),
+                ID_MEETING_JOIN => on_meeting_join(),
+                ID_REC_TOGGLE => on_rec_toggle(),
+                ID_REC_TRANSCRIBE => on_rec_transcribe(),
                 id => {
                     if let Some(page) = page_of_tab(id) {
                         let ui = UI.with(|u| u.borrow().to_snapshot());

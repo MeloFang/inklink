@@ -105,6 +105,14 @@ if (Test-Path $ico) { Copy-Item $ico (Join-Path $PF 'inklink.ico') -Force
         if (Test-Path $badge) { Copy-Item $badge (Join-Path $PF 'inklink-badge.ico') -Force } }
 
 # 设置窗：浮条菜单点「设置…」时按 DLL 同目录找它
+# 会议页（M5.5）三件套：设置在 exe 同目录找它们
+$meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
+if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $PF 'inklink-meeting.exe') -Force }
+foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py') {
+    $src = Join-Path $root "tools\$f"
+    if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
+}
+
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (Test-Path $settingsExe) {
     $dstSet = Join-Path $PF 'inklink-settings.exe'
