@@ -87,6 +87,10 @@ fn main() {
             println!("唤起方式: 打开邀请页 —— {why}");
             println!("目标    : {target}");
         }
+        Some(Launch::Manual { client, meeting_no, why }) => {
+            println!("唤起方式: 手动入会 —— {why}");
+            println!("目标    : 打开「{}」，输入会议号 {meeting_no}", client.label());
+        }
         None => {
             println!("唤起方式: 无法确定（既没有会议号也没有链接）");
             std::process::exit(1);
@@ -96,6 +100,10 @@ fn main() {
     if launch {
         let target = match inv.launch() {
             Some(Launch::Protocol { target, .. }) | Some(Launch::Url { target, .. }) => target,
+            Some(Launch::Manual { .. }) => {
+                println!("这种邀请没有链接，--launch 没东西可开：请手动打开客户端输入会议号");
+                std::process::exit(0);
+            }
             None => unreachable!(),
         };
         match shell_open(&target) {

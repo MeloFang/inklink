@@ -113,6 +113,8 @@ pub enum Launch {
     Protocol { target: String, why: &'static str },
     /// 只能打开邀请页（H5 / 落地页），由页面再唤起客户端
     Url { target: String, why: &'static str },
+    /// 知道客户端和会议号，但既没链接也没验证过深链：只能打开客户端让人手动输入
+    Manual { client: Client, meeting_no: String, why: &'static str },
 }
 
 impl Invite {
@@ -136,7 +138,19 @@ impl Invite {
                 None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
             },
             // 移动会议 / 飞书 / 钉钉：深链格式还没实测，先老实用邀请页，别猜
-            _ => self.url.clone().map(|u| Launch::Url { target: u, why: "深链未实测，交给邀请页唤起客户端" }),
+            _ => match (&self.url, no) {
+                (Some(u), _) => Some(Launch::Url {
+                    target: u.clone(),
+                    why: "深链未实测，交给邀请页唤起客户端",
+                }),
+                // 像 IM 卡片那种：只有客户端名 + 会议号，一个链接都没有
+                (None, Some(no)) => Some(Launch::Manual {
+                    client: self.client,
+                    meeting_no: no.to_string(),
+                    why: "没有邀请链接、深链也没实测：打开客户端后手动输入会议号",
+                }),
+                (None, None) => None,
+            },
         }
     }
 }
@@ -154,6 +168,9 @@ pub fn parse(text: &str) -> Invite {
         if inv.subject.is_none() {
             if let Some(v) = take_after_key(line, &["会议主题", "主题"]) {
                 inv.subject = Some(v);
+            } else if line.ends_with("发起的会议") && line.chars().count() <= 40 {
+                // IM 卡片式邀请没有「会议主题：」这个键，标题就单独一行
+                inv.subject = Some(line.to_string());
             }
         }
         if inv.time_text.is_none() {
@@ -375,5 +392,26 @@ mod tests {
         assert_eq!(inv.client, Client::Unknown);
         assert!(inv.meeting_no.is_none());
         assert!(inv.launch().is_none(), "没链接没号码，不能给出唤起方式");
+    }
+
+    /// 用户 2026-11-29 给的第二种格式：IM 卡片（没有链接，会议号带空格分组）。
+    #[test]
+    fn 解析im卡片式邀请_无链接() {
+        let card = "137****1123发起的会议
+会议时间： 2026-11-29 21:20
+会议号： 376 285 390
+移动云视讯";
+        let inv = parse(card);
+        assert_eq!(inv.client, Client::Yunshixun);
+        assert_eq!(inv.meeting_no.as_deref(), Some("376285390"), "卡片里的号是空格分组的");
+        assert_eq!(inv.subject.as_deref(), Some("137****1123发起的会议"));
+        assert!(inv.url.is_none(), "这种卡片里没有链接");
+        match inv.launch() {
+            Some(Launch::Manual { client, meeting_no, .. }) => {
+                assert_eq!(client, Client::Yunshixun);
+                assert_eq!(meeting_no, "376285390");
+            }
+            other => panic!("卡片式应该给「手动入会」，实际 {other:?}"),
+        }
     }
 }
