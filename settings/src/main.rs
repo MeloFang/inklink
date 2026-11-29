@@ -54,6 +54,7 @@ const ID_AI_KEY: usize = 112;
 /// 会议页：邀请框、入会、线下录音开关、转写。
 const ID_MEETING_INVITE: usize = 120;
 const ID_MEETING_JOIN: usize = 121;
+const ID_REC_DIR: usize = 124;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
 
@@ -129,6 +130,7 @@ struct Ui {
     ai_key: HWND,
     hint: HWND,
     corpus: HWND,
+    record_dir: HWND,
     meeting_invite: HWND,
     rec_toggle: HWND,
     status: HWND,
@@ -165,6 +167,7 @@ fn read_form(ui: &Ui) -> Result<Config, String> {
         hint: checked(ui.hint),
         // 笔记目录可以留空（= 导入脚本用内置默认）
         corpus_path: text_of(ui.corpus).trim().to_string(),
+        record_dir: text_of(ui.record_dir).trim().to_string(),
     })
 }
 
@@ -186,6 +189,8 @@ struct Config {
     hint: bool,
     /// 笔记目录（Obsidian 库）；空 = 导入脚本用内置默认
     corpus_path: String,
+    /// 录音目录（会议页用）；空 = %LOCALAPPDATA%\inklink\record
+    record_dir: String,
 }
 
 /// 地址留空就当默认值。**不能把空串写进注册表**：引擎那边空串也会退回默认，
@@ -389,6 +394,7 @@ fn default_config() -> Config {
         ai_key: String::new(),
         hint: false,
         corpus_path: String::new(),
+        record_dir: String::new(),
     }
 }
 
@@ -417,6 +423,7 @@ fn load_config() -> Config {
         let ai_key = read_sz(h, "AI_ApiKey").unwrap_or_default();
         let hint = matches!(read_dword(h, "Hint"), Some(v) if v != 0);
         let corpus_path = read_sz(h, "NotesDir").unwrap_or_default();
+        let record_dir = read_sz(h, "RecordDir").unwrap_or_default();
         RegCloseKey(h);
         Config {
             dark,
@@ -431,6 +438,7 @@ fn load_config() -> Config {
             ai_key,
             hint,
             corpus_path,
+            record_dir,
         }
     }
 }
@@ -451,7 +459,8 @@ fn save_config(c: Config) -> bool {
             && write_sz(h, "AI_Provider", &c.ai_provider)
             && write_sz(h, "AI_ApiKey", &c.ai_key)
             && write_dword(h, "Hint", if c.hint { 1 } else { 0 })
-            && write_sz(h, "NotesDir", &c.corpus_path);
+            && write_sz(h, "NotesDir", &c.corpus_path)
+            && write_sz(h, "RecordDir", &c.record_dir);
         RegCloseKey(h);
         ok
     }
@@ -510,6 +519,7 @@ unsafe fn fill_form(ui: &Ui, c: &Config) {
     set_check(ui.learn, c.learn);
     set_text(ui.undo, &c.undo_ms.to_string());
     set_text(ui.corpus, &c.corpus_path);
+    set_text(ui.record_dir, &c.record_dir);
     set_check(ui.ai_enable, c.ai_enabled);
     let sel = AI_PROVIDERS
         .iter()
@@ -785,14 +795,16 @@ unsafe fn build_ui(hwnd: HWND) {
         p,
         "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
         X0,
-        284,
+        268,
         PAGE_W,
     );
-    let rec_toggle = button(Some(p), "开始录音", X0, 308, 116, ID_REC_TOGGLE);
-    let _tr = button(Some(p), "转写录音", X0 + 128, 308, 116, ID_REC_TRANSCRIBE);
+    label(p, "录音目录", X0, 296, 76);
+    let record_dir = text(p, X0 + 80, 292, PAGE_W - 80, ID_REC_DIR);
+    let rec_toggle = button(Some(p), "开始录音", X0, 322, 116, ID_REC_TOGGLE);
+    let _tr = button(Some(p), "转写录音", X0 + 128, 322, 116, ID_REC_TRANSCRIBE);
     when(
         p,
-        "录音只在点按钮后开始，文件在 %LOCALAPPDATA%\\inklink\\record\\，不上传；转写在后台跑，完成后同目录出 .md。",
+        "录音只在点按钮后开始，不上传；转写在后台跑，完成后同目录出 .md。录音目录留空 = %LOCALAPPDATA%\\inklink\\record。",
     );
 
     // ── 7 关于 ────────────────────────────────────────────
@@ -848,6 +860,7 @@ unsafe fn build_ui(hwnd: HWND) {
         ai_key,
         hint,
         corpus,
+        record_dir,
         meeting_invite,
         rec_toggle,
         status,
@@ -1053,7 +1066,14 @@ fn local_inklink_dir() -> std::path::PathBuf {
     base.join("inklink")
 }
 
+/// 录音目录：用户在设置里填了就用它，没填走默认。每次现读注册表，
+/// 所以改完点「保存」立刻生效，不用重启设置窗。
 fn record_dir() -> std::path::PathBuf {
+    let custom = load_config().record_dir;
+    let t = custom.trim();
+    if !t.is_empty() {
+        return std::path::PathBuf::from(t);
+    }
     local_inklink_dir().join("record")
 }
 
@@ -1134,7 +1154,8 @@ fn on_rec_toggle() {
             let _ = c.try_wait();
         }
         UI.with(|u| unsafe { set_text(u.borrow().rec_toggle, "开始录音") });
-        set_status("已停止录音，文件在 %LOCALAPPDATA%\\inklink\\record\\。");
+        let dir = record_dir();
+        set_status(&format!("已停止录音，文件在 {}。", dir.display()));
         return;
     }
     let dir = record_dir();
