@@ -1365,8 +1365,8 @@ fn on_rec_transcribe(hwnd: HWND) {
         .arg(&wav)
         .arg("--seconds")
         .arg("7200")
-        .arg("--out")
-        .arg(&out)
+        // 归档：落到 <笔记目录>\会议记录\YYYY-MM-DD-<录音名>.md（笔记目录没填就落录音旁边）
+        .arg("--archive")
         .arg("--status")
         .arg(&status_file)
         .env("ASR_STATUS_FILE", &status_file)
@@ -1398,9 +1398,16 @@ fn poll_asr_status(hwnd: HWND) {
     let line = std::fs::read_to_string(local_inklink_dir().join("asr.status"))
         .ok()
         .and_then(|s| {
-            s.lines()
-                .next_back()
-                .map(|l| l.split('|').next().unwrap_or("").to_string())
+            s.lines().next_back().map(|l| {
+                let mut it = l.splitn(2, '|');
+                let stage = it.next().unwrap_or("").to_string();
+                let arg = it.next().unwrap_or("").to_string();
+                match stage.as_str() {
+                    "完成" if !arg.is_empty() => format!("转写完成：{arg}"),
+                    "失败" if !arg.is_empty() => format!("转写失败：{arg}"),
+                    _ => stage,
+                }
+            })
         });
     if let Some(l) = line {
         set_status(&l);

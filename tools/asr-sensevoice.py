@@ -55,6 +55,72 @@ def read_wav(path, start_s=0.0, seconds=None):
     return data, dur
 
 
+def notes_root(override):
+    """笔记目录：--notes 优先，其次设置窗里的 NotesDir，最后空（落到录音旁边）。"""
+    if override:
+        return override
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\inklink\Config") as k:
+            v = winreg.QueryValueEx(k, "NotesDir")[0]
+            if v and v.strip():
+                return v.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def archive_target(wav, title, notes):
+    """<笔记目录>/会议记录/YYYY-MM-DD-主题.md；没有笔记目录就落在录音旁边。"""
+    base = notes or os.path.dirname(os.path.abspath(wav))
+    folder = os.path.join(base, "会议记录")
+    os.makedirs(folder, exist_ok=True)
+    try:
+        date = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(wav)))
+    except OSError:
+        date = time.strftime("%Y-%m-%d")
+    stem = (title or os.path.splitext(os.path.basename(wav))[0]).strip() or "会议"
+    safe = "".join(c for c in stem if c not in '\\/:*?"<>|').strip() or "会议"
+    if safe.lower().startswith("rec-"):
+        safe = "会议-" + safe
+    return os.path.join(folder, "%s-%s.md" % (date, safe))
+
+
+def render_markdown(title, wav, client, dur, stamp_lines, plain):
+    """Obsidian 友好的产物：YAML front matter + 元信息 + 逐句 + 纯文本。"""
+    m = os.path.getmtime(wav) if os.path.exists(wav) else time.time()
+    started = time.strftime("%Y-%m-%d %H:%M", time.localtime(m))
+    hh = int(dur // 3600)
+    mm = int((dur % 3600) // 60)
+    ss = int(dur % 60)
+    length = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%d:%02d" % (mm, ss))
+    out = [
+        "---",
+        "type: meeting",
+        "date: %s" % started[:10],
+        'title: "%s"' % title.replace('"', "'"),
+        "duration: %s" % length,
+        "client: \"%s\"" % client.replace('"', "'"),
+        "source: inklink 本地转写（SenseVoice，未联网）",
+        "tags: [会议记录]",
+        "---",
+        "",
+        "# %s" % title,
+        "",
+        "- 开始：%s" % started,
+        "- 时长：%s" % length,
+        "- 录音：`%s`" % os.path.basename(wav),
+        "- 转写：SenseVoiceSmall（本地）",
+        "",
+        "## 逐句转写",
+        "",
+    ]
+    out.extend(stamp_lines)
+    out.extend(["", "## 纯文本", "", "".join(plain)])
+    out.append("")
+    return "\n".join(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wav", required=True)
@@ -62,7 +128,11 @@ def main():
     ap.add_argument("--seconds", type=float, default=120.0)
     ap.add_argument("--out", default="")
     ap.add_argument("--no-punc", action="store_true", help="不带外部标点模型（SenseVoice 自己也有断句）")
-    ap.add_argument("--status", default="", help="阶段状态文件（设置窗轮询展示，如 %LOCALAPPDATA%\\inklink\\asr.status）")
+    ap.add_argument("--status", default="", help="阶段状态文件（设置窗轮询展示）")
+    ap.add_argument("--archive", action="store_true", help="按 Obsidian 模板归档到 <笔记目录>/会议记录/")
+    ap.add_argument("--notes", default="", help="笔记目录（覆盖注册表里的 NotesDir）")
+    ap.add_argument("--title", default="", help="会议主题（缺省用录音文件名）")
+    ap.add_argument("--client", default="", help="会议客户端名，写进 front matter")
     args = ap.parse_args()
 
     stage = make_status_writer(args.status)
@@ -138,10 +208,17 @@ def main():
     body = "\n".join(lines)
     print("---")
     print("耗时=%.1fs  音频=%.1fs  实时因子=%.2f" % (el, dur, el / max(dur, 0.001)))
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
+    target = args.out
+    if args.archive and not target:
+        notes = notes_root(args.notes)
+        target = archive_target(args.wav, args.title, notes)
+        title = args.title or os.path.splitext(os.path.basename(target))[0]
+        body = render_markdown(title, args.wav, args.client, dur, lines[:-3], plain)
+    if target:
+        with open(target, "w", encoding="utf-8") as f:
             f.write(body)
-        print("已写 %s" % args.out)
+        print("已写 %s" % target)
+        stage("完成|%s" % target)
 
 
 if __name__ == "__main__":

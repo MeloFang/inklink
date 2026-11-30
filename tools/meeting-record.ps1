@@ -87,7 +87,12 @@ $md = [System.IO.Path]::ChangeExtension($wav, '.md')
 $asrStatus = Join-Path $env:LOCALAPPDATA 'inklink\asr.status'
 Write-Stage '转写中…'
 $env:ASR_STATUS_FILE = $asrStatus
-& python $asr --wav $wav --seconds 10800 --out $md --status $asrStatus
+& python $asr --wav $wav --seconds 10800 --archive --status $asrStatus
+# --archive 的落点在脚本里算（<笔记目录>\会议记录\…），从状态文件的"完成|路径"取回来
+if (Test-Path $asrStatus) {
+    $lastLine = Get-Content $asrStatus -Tail 1
+    if ($lastLine -match '^完成\|(.+)$') { $md = $Matches[1].Trim() }
+}
 if (Test-Path $md) {
     Write-Stage "完成：$md"
     Write-Host "文字稿：$md"

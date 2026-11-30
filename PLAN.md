@@ -1491,6 +1491,11 @@ FunASR 是阿里开源的识别全家桶（Apache-2.0 / MIT，可商用），中
 **还差一块**：线上会议的「听记」还没接 —— 现在按钮只负责入会，录音走的是麦克风（线下）。
 线上要把同一套录音换成 loopback 源（`record-voice.ps1 -Source loopback`），并在入会后自动开始。
 
+**归档模板（#8，2026-11-30 完成）**：`asr-sensevoice.py --archive` 会把转写稿按 Obsidian 模板写到
+`<笔记目录>\会议记录\YYYY-MM-DD-<主题>.md`（笔记目录没填就落录音旁边）。模板含 YAML front matter
+（type/date/title/duration/client/source/tags）+ 元信息 + 逐句时间戳 + 纯文本；设置窗转写完成后
+状态行显示真实落点。
+
 **怎么抓到一个新客户端的深链（这次用的方法，下次直接复用）**
 
 1. 用 agent 浏览器打开邀请 H5 页，点「加入会议」→ 会跳到 `share_waitingLaunch/<号>` 页；
