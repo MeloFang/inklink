@@ -653,7 +653,10 @@ enum VisibilityEvent {
     /// 本线程收到输入法停用。
     Deactivate,
     /// 看门狗定时器到点；`self_visible` 是本线程的浮条此刻是否可见。
-    Watchdog { foreground: bool, self_visible: bool },
+    Watchdog {
+        foreground: bool,
+        self_visible: bool,
+    },
     /// 一次显示请求结束；`shown` 是本线程的浮条是否已确认可见。
     DisplayFinished { shown: bool },
 }
@@ -2853,7 +2856,11 @@ mod tests {
         // 别的进程里类名取不到的窗口大概率不是浮条（输入法条类名永远取得到），
         // 不能因为它把本进程的查询整体拖成 Unknown。
         let mut c = EnumContext::new(7, 101, EnumMode::Find);
-        let ok = feed(&mut c, &[(400, 9, None, true), (205, 7, Some(true), true)], true);
+        let ok = feed(
+            &mut c,
+            &[(400, 9, None, true), (205, 7, Some(true), true)],
+            true,
+        );
         assert_eq!(c.query_result(ok), VisibilityQuery::Visible(205));
     }
 
@@ -4146,7 +4153,11 @@ mod tests {
         // 两个查询都说"没有"（本进程隐藏 + 别的类名；别的进程的条现在会被认，不放进来）：
         // 同一个原子各比较交换一次，只有一个拿到哨兵
         let mut b2 = EnumContext::new(PID, 101, EnumMode::Find);
-        let ok2 = feed(&mut b2, &[(202, PID, Some(true), false), (201, PID, Some(false), true)], true);
+        let ok2 = feed(
+            &mut b2,
+            &[(202, PID, Some(true), false), (201, PID, Some(false), true)],
+            true,
+        );
         assert_eq!(b2.query_result(ok2), VisibilityQuery::NoneVisible);
         let owner = AtomicIsize::new(OWNER_NONE);
         let take = || {
