@@ -1081,6 +1081,26 @@ fn rec_stop_file() -> std::path::PathBuf {
     local_inklink_dir().join("rec.stop")
 }
 
+/// 有 recorder 正占着 `rec.lock` 吗？
+///
+/// 录音脚本用 `FileShare.None` 的独占句柄持有这个文件，第二个进程打不开就只能等。
+/// 这里用 `share_mode(0)` 探一口气：只有真的共享冲突才算"有"。
+/// 注意：这不是"文件存在"判断 —— 进程崩了句柄由系统释放，文件留着也不会误判。
+fn recorder_running() -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let path = local_inklink_dir().join("rec.lock");
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path)
+    {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
+}
+
 /// 多行文本框的内容（邀请可能几百字，`text_of` 的 512 缓冲不够）。
 fn text_of_long(h: HWND) -> String {
     let mut buf = vec![0u16; 8192];
@@ -1148,14 +1168,16 @@ fn on_rec_toggle() {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut slot = REC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_some() {
+    // 别的入口（浮条 / 另一个设置窗）起的录音也算"在录"：此时再点就是停它，
+    // 而不是并排再起一个 recorder —— 后者会抢同一个 wav 目录、互相覆盖。
+    if slot.is_some() || recorder_running() {
         let _ = std::fs::write(rec_stop_file(), b"stop");
         if let Some(mut c) = slot.take() {
             let _ = c.try_wait();
         }
+        let _ = std::fs::remove_file(local_inklink_dir().join("recording.on"));
         UI.with(|u| unsafe { set_text(u.borrow().rec_toggle, "开始录音") });
-        let dir = record_dir();
-        set_status(&format!("已停止录音，文件在 {}。", dir.display()));
+        set_status("已停止录音。");
         return;
     }
     let dir = record_dir();

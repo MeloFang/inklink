@@ -9,6 +9,7 @@ param(
     [ValidateSet('mic', 'loopback')][string]$Source = 'mic',
     [string]$Out = '',
     [int]$Seconds = 0,
+    [ValidateRange(1, 1440)][int]$MaxMinutes = 180,
     [string]$StopFile = (Join-Path $env:LOCALAPPDATA 'inklink\rec.stop')
 )
 
@@ -25,7 +26,35 @@ if (-not $Out) {
     $Out = Join-Path $dir "rec-$stamp.wav"
 }
 if (-not (Test-Path (Split-Path $Out -Parent))) { New-Item -ItemType Directory -Path (Split-Path $Out -Parent) -Force | Out-Null }
+
+# 单实例锁。必须是 FileShare.None 的独占句柄：
+#   - 同一时刻只允许一个 recorder；第二个进程打开就失败，直接退出（exit 2）。
+#   - 锁不靠"文件存在"判断，进程崩溃时由操作系统释放句柄，不会留下抢不走的死锁。
+#   - 抢锁要在删 rec.stop 之前：否则第二个实例会把正在录的那个的停止信号抹掉。
+$lockFile = Join-Path $env:LOCALAPPDATA 'inklink\rec.lock'
+$lockDir = Split-Path $lockFile -Parent
+if (-not (Test-Path $lockDir)) { New-Item -ItemType Directory -Path $lockDir -Force | Out-Null }
+$lockStream = $null
+try {
+    $lockStream = [System.IO.File]::Open(
+        $lockFile,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None)
+} catch {
+    Write-Host "已有录音在进行（$lockFile 被占用），本次不启动。要重录请先停掉正在录的那个。"
+    exit 2
+}
+try {
+    $info = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID started=$(Get-Date -Format s)`r`n")
+    $lockStream.SetLength(0)
+    $lockStream.Write($info, 0, $info.Length)
+    $lockStream.Flush()
+} catch { }
+
 Remove-Item $StopFile -ErrorAction SilentlyContinue
+$stateFile = Join-Path $env:LOCALAPPDATA 'inklink\recording.on'
+$recordSeconds = if ($Seconds -gt 0) { $Seconds } else { $MaxMinutes * 60 }
 
 $cs = Join-Path $env:TEMP ('inklink-voice-' + [guid]::NewGuid().ToString('N') + '.cs')
 @'
@@ -150,5 +179,20 @@ public static class VoiceRec
 }
 '@ | Out-File -FilePath $cs -Encoding UTF8
 Add-Type -Path $cs
-$r = [VoiceRec]::Record(($Source -eq 'mic'), $Seconds, $Out, $StopFile)
-Write-Host $r
+try {
+    # 由脚本自己维护状态，设置窗启动录音时浮条也能看到真实状态。
+    New-Item -ItemType File -Path $stateFile -Force | Out-Null
+    # 录音上限：显式 -Seconds 用于短测；正常录音默认受 -MaxMinutes（180 分钟）保护。
+    $r = [VoiceRec]::Record(($Source -eq 'mic'), $recordSeconds, $Out, $StopFile)
+    Write-Host $r
+}
+finally {
+    # 无论用户停止、超时、设备异常还是脚本被中断，都不能留下“录音中”假状态。
+    Remove-Item $stateFile -ErrorAction SilentlyContinue
+    if ($lockStream) {
+        $lockStream.Dispose()
+        $lockStream = $null
+        # 句柄释放后再删锁文件；删不掉（别的进程刚打开）也无所谓，下次 OpenOrCreate 会复用。
+        Remove-Item $lockFile -ErrorAction SilentlyContinue
+    }
+}

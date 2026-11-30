@@ -131,6 +131,8 @@ static PAINTED_CAPS: AtomicBool = AtomicBool::new(false);
 static PAINTED_PUNCT: AtomicBool = AtomicBool::new(true);
 /// 上一次用的是不是暗色主题。`config::snapshot().dark` 变了也要重画。
 static PAINTED_DARK: AtomicBool = AtomicBool::new(false);
+/// 上一次画录音格时是不是在录。设置窗或另一个进程起停录音，这条浮条要跟着亮。
+static PAINTED_REC: AtomicBool = AtomicBool::new(false);
 
 // 96 DPI 下的设计尺寸，实际按 DPI 缩放。
 // 整体节奏照搜狗那条浮条：四格等距，不做逐格色块。
@@ -321,7 +323,29 @@ fn inklink_local() -> std::path::PathBuf {
 }
 
 fn recording_on() -> bool {
-    inklink_local().join("recording.on").exists()
+    // 只认锁，不认 `recording.on`：脚本一拿到锁就先写文件、退出时再删，
+    // 但被强杀时来不及删。锁是句柄，进程没了系统就放，不会留下"永远在录"。
+    recorder_running()
+}
+
+fn rec_lock_file() -> std::path::PathBuf {
+    inklink_local().join("rec.lock")
+}
+
+/// 有 recorder 正占着锁吗？用 `share_mode(0)` 探：打不开（共享冲突）才算被占。
+/// 只是探测，拿到句柄立刻丢掉，不会把锁抢走。
+fn recorder_running() -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(rec_lock_file())
+    {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
 }
 
 fn rec_stop_file() -> std::path::PathBuf {
@@ -337,7 +361,7 @@ fn toggle_recording(hwnd: HWND) {
     use std::process::{Command, Stdio};
     let on = inklink_local().join("recording.on");
     let stop = rec_stop_file();
-    if on.exists() {
+    if recording_on() {
         let _ = std::fs::write(&stop, b"stop");
         let _ = std::fs::remove_file(&on);
         crate::log_line("bar: recording stop");
@@ -373,8 +397,9 @@ fn toggle_recording(hwnd: HWND) {
             .spawn();
         match spawned {
             Ok(_) => {
-                let _ = std::fs::write(&on, b"1");
-                crate::log_line("bar: recording start");
+                // `recording.on` 由脚本自己写（它拿到锁之后才写），这里不抢着写：
+                // 万一脚本因为锁被占而秒退，写了它就会留下假的“录音中”。
+                crate::log_line("bar: recording spawned");
             }
             Err(e) => crate::log_line(&format!("bar: recording spawn failed: {e}")),
         }
@@ -1819,9 +1844,10 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
     );
 
     // 第五格：录音（线下会议）。离线 = 灰色话筒，录音中 = 红色话筒 + 红点。
-    // 状态靠 `%LOCALAPPDATA%\inklink\recording.on` 这个文件跨进程共享：
-    // 浮条在每个宿主进程里都有一份，只有文件能让大家看到同一个状态。
+    // 状态靠 `rec.lock`（独占句柄）+ `recording.on` 跨进程共享：浮条在每个宿主进程里
+    // 都有一份，只有磁盘上的标记能让大家看到同一个状态。
     let rec_on = recording_on();
+    PAINTED_REC.store(rec_on, Ordering::Relaxed);
     let rec_color = if rec_on { 0x002020E0 } else { pal.dim };
     let cell = rects[4];
     let cx = (cell.left + cell.right) / 2;
@@ -2390,6 +2416,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     || punct != PAINTED_PUNCT.load(Ordering::Relaxed)
                     || dark != PAINTED_DARK.load(Ordering::Relaxed)
                     || crate::caps_on() != PAINTED_CAPS.load(Ordering::Relaxed)
+                    // 录音可能被设置窗或另一个宿主进程起停，浮条要自己跟上
+                    || recording_on() != PAINTED_REC.load(Ordering::Relaxed)
                 {
                     redraw(hwnd);
                 }
