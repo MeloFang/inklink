@@ -118,7 +118,7 @@ static DRAG_ARMED: AtomicBool = AtomicBool::new(false);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 /// 进程级可见所有权：`OWNER_NONE` = 没有，`OWNER_ARBITRATING` = 有一个显示请求正在仲裁，
 /// 其他值 = 当前那条可见浮条的句柄。所有把隐藏浮条变可见的路径都要先比较交换它，
-/// 拿到的那一个才能显示 —— 这是"同一进程最多一条"的唯一授权点。
+/// 拿到的那一个才能显示 —— 这是"整屏最多一条"的唯一授权点（2026-11-30 起枚举不再按 pid 过滤，别的宿主的条同样会被收）。
 static VISIBLE_OWNER: AtomicIsize = AtomicIsize::new(OWNER_NONE);
 static FONT: AtomicIsize = AtomicIsize::new(0);
 
@@ -510,13 +510,20 @@ impl EnumContext {
     }
 
     /// 回调把从 Win32 取到的一个窗口的数据交给它（纯方法，可单测）。
-    /// `is_bar` 是类名判断，`None` 表示取不到。
+    /// `is_bar` 是类名判断，`None` 表示取不到。`other_proc` = 别的宿主进程的条。
+    /// 别的进程的条**也认**（2026-11-30 修"偶尔同时冒出两条"）：`ShowWindow(SW_HIDE)`
+    /// 是 Win32 全局句柄级操作，跨进程同样有效——以前的 pid 过滤是过度保守，
+    /// 正是跨进程盲区的来源。类名是 `inklink-bar` 就收，不分谁的进程。
     fn observe(&mut self, hwnd: isize, pid: u32, is_bar: Option<bool>, visible: bool) -> EnumStep {
-        if hwnd == self.me || pid != self.pid {
+        if hwnd == self.me {
             return EnumStep::Continue;
         }
+        // 别的进程的条：类名可信才收；本进程的条：类名取不到算"不确定"。
+        let other_proc = pid != self.pid;
         let Some(is_bar) = is_bar else {
-            self.uncertain = true;
+            if !other_proc {
+                self.uncertain = true;
+            }
             return EnumStep::Continue;
         };
         if !is_bar || !visible {
@@ -640,14 +647,13 @@ struct InstanceVisibility {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VisibilityEvent {
     /// 本线程收到输入法激活；`foreground` 是宿主此刻是否在前台。
+    /// 跨进程仲裁不从这里进事件：显示事务里 `hide_other_procs_bars` 是最后一步且就在
+    /// 授权点之后，竞态窗只可能来自"看门狗没收"，不会来自"激活没抢"。
     Activate { foreground: bool },
     /// 本线程收到输入法停用。
     Deactivate,
     /// 看门狗定时器到点；`self_visible` 是本线程的浮条此刻是否可见。
-    Watchdog {
-        foreground: bool,
-        self_visible: bool,
-    },
+    Watchdog { foreground: bool, self_visible: bool },
     /// 一次显示请求结束；`shown` 是本线程的浮条是否已确认可见。
     DisplayFinished { shown: bool },
 }
@@ -2829,6 +2835,29 @@ mod tests {
     }
 
     #[test]
+    fn 别的宿主的可见浮条现在挡路也会被收() {
+        // 2026-11-30 修"偶尔同时冒出两条"（用户截图：两个宿主各亮一条，互看不见）：
+        // 枚举回调不再按 pid 过滤 —— ShowWindow(SW_HIDE) 是句柄级全局操作，
+        // 别的进程的条同样收得掉。Find：它挡路（复活被否决）；Hide：它被收。
+        let mut find = EnumContext::new(7, 101, EnumMode::Find);
+        let ok = feed(&mut find, &[(300, 9, Some(true), true)], true);
+        assert_eq!(find.query_result(ok), VisibilityQuery::Visible(300));
+        let mut hide = EnumContext::new(7, 101, EnumMode::Hide);
+        let ok = feed(&mut hide, &[(300, 9, Some(true), true)], true);
+        assert_eq!(hide.cleanup_result(ok), CleanupResult::AllHidden);
+        assert_eq!(hide.found, 0, "收起成功，不留 StillVisible");
+    }
+
+    #[test]
+    fn 别的进程类名取不到的窗口不算不确定() {
+        // 别的进程里类名取不到的窗口大概率不是浮条（输入法条类名永远取得到），
+        // 不能因为它把本进程的查询整体拖成 Unknown。
+        let mut c = EnumContext::new(7, 101, EnumMode::Find);
+        let ok = feed(&mut c, &[(400, 9, None, true), (205, 7, Some(true), true)], true);
+        assert_eq!(c.query_result(ok), VisibilityQuery::Visible(205));
+    }
+
+    #[test]
     fn 模拟宿主的故障开关用一次就复位() {
         let host = SimHost::new(2);
         let io = host.io();
@@ -4053,7 +4082,7 @@ mod tests {
     fn 属性5_两个枚举上下文互不影响且只有一个拿到哨兵() {
         const PID: u32 = 7;
         const OTHER_PID: u32 = 9;
-        // A 的序列：自己、别的进程的可见浮条、本进程别的类名、本进程隐藏的浮条、本进程可见的 205
+        // A 的序列：自己、**别的进程的可见浮条（新语义：认）**、本进程别的类名、本进程隐藏的浮条
         let seq_a: [Seen; 5] = [
             (101, PID, Some(true), true),
             (300, OTHER_PID, Some(true), true),
@@ -4061,7 +4090,7 @@ mod tests {
             (202, PID, Some(true), false),
             (205, PID, Some(true), true),
         ];
-        // B 的序列：全是看不到的（别的进程、隐藏、别的类名）
+        // B 的序列：别的进程的可见条现在也认（跨进程盲区修复）；隐藏/别的类名照旧不碰
         let seq_b: [Seen; 3] = [
             (300, OTHER_PID, Some(true), true),
             (202, PID, Some(true), false),
@@ -4087,8 +4116,10 @@ mod tests {
                 b_ok = feed(&mut b, std::slice::from_ref(w), true);
             }
         }
-        assert_eq!(a.query_result(a_ok), VisibilityQuery::Visible(205));
-        assert_eq!(b.query_result(b_ok), VisibilityQuery::NoneVisible);
+        // 新语义：Find 先撞见 300（别的宿主的可见条）就停 —— 这正是修复本身：
+        // 别的宿主的条挡路时，本进程的复活请求会被正确地否决。
+        assert_eq!(a.query_result(a_ok), VisibilityQuery::Visible(300));
+        assert_eq!(b.query_result(b_ok), VisibilityQuery::Visible(300));
 
         // 类名取不到 → 不确定；之后找到可见的照样算找到
         let mut c = EnumContext::new(PID, 101, EnumMode::Find);
@@ -4104,16 +4135,18 @@ mod tests {
         let mut e = EnumContext::new(PID, 101, EnumMode::Hide);
         let ok = feed(&mut e, &seq_a, true);
         assert_eq!(e.cleanup_result(ok), CleanupResult::AllHidden);
+        // 新语义：300（别的宿主的条）也会被收；收不起时挡住自己的就是它，轮不到 205。
         let mut f = EnumContext::new(PID, 101, EnumMode::Hide);
         let ok = feed(&mut f, &seq_a, false);
-        assert_eq!(f.cleanup_result(ok), CleanupResult::StillVisible(205));
+        assert_eq!(f.cleanup_result(ok), CleanupResult::StillVisible(300));
         let mut g = EnumContext::new(PID, 101, EnumMode::Hide);
         let ok = feed(&mut g, &[(201, PID, None, true)], true);
         assert_eq!(g.cleanup_result(ok), CleanupResult::Unknown);
 
-        // 两个查询都说"没有"：同一个原子各比较交换一次，只有一个拿到哨兵
+        // 两个查询都说"没有"（本进程隐藏 + 别的类名；别的进程的条现在会被认，不放进来）：
+        // 同一个原子各比较交换一次，只有一个拿到哨兵
         let mut b2 = EnumContext::new(PID, 101, EnumMode::Find);
-        let ok2 = feed(&mut b2, &seq_b, true);
+        let ok2 = feed(&mut b2, &[(202, PID, Some(true), false), (201, PID, Some(false), true)], true);
         assert_eq!(b2.query_result(ok2), VisibilityQuery::NoneVisible);
         let owner = AtomicIsize::new(OWNER_NONE);
         let take = || {
