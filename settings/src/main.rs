@@ -59,6 +59,7 @@ const ID_MEETING_JOIN: usize = 121;
 const ID_REC_DIR: usize = 124;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
+const ID_MEETING_JOIN_REC: usize = 125;
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
 const AI_PROVIDERS: &[&str] = &["ollama", "openai"];
@@ -136,6 +137,7 @@ struct Ui {
     meeting_invite: HWND,
     rec_toggle: HWND,
     rec_transcribe: HWND,
+    meeting_join_rec: HWND,
     status: HWND,
     /// 顶部六个页签（下标 = 页序）
     tabs: Vec<HWND>,
@@ -789,9 +791,10 @@ unsafe fn build_ui(hwnd: HWND) {
         ID_MEETING_INVITE,
     );
     let _join = button(Some(p), "解析并入会", X0, 198, 116, ID_MEETING_JOIN);
+    let join_rec = button(Some(p), "入会并听记", X0 + 128, 198, 116, ID_MEETING_JOIN_REC);
     para(
         p,
-        "认出会议号就走客户端深链（移动会议 ysx://、腾讯会议 wemeet://）；认不出会提示手动入会。",
+        "「解析并入会」只唤起客户端；「入会并听记」会唤起后自动录电脑里的声音，点「停止听记」后自动转写出 .md（录到默认 180 分钟自动停）。",
         232,
     );
     label(
@@ -867,6 +870,7 @@ unsafe fn build_ui(hwnd: HWND) {
         meeting_invite,
         rec_toggle,
         rec_transcribe,
+        meeting_join_rec: join_rec,
         status,
         tabs,
         pages: pages.into_inner(),
@@ -1168,6 +1172,103 @@ fn on_meeting_join() {
     }
 }
 
+fn on_meeting_join_rec(hwnd: HWND) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // 已在听记中（编排子进程还活着）：这一刀是"停止"——写 rec.stop 让录音收尾、
+    // 触发脚本自动转写。不在听记中：起一条完整链路。
+    let running = {
+        let mut g = MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_mut() {
+            None => false,
+            Some(c) => match c.try_wait().ok().flatten() {
+                Some(_) => {
+                    *g = None;
+                    false
+                }
+                None => true,
+            },
+        }
+    };
+    if running {
+        let _ = std::fs::write(rec_stop_file(), b"stop");
+        set_status("正在停止：录音收尾后会自动转写出 .md。");
+        return;
+    }
+
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    let text = text_of_long(ui.meeting_invite);
+    if text.trim().is_empty() {
+        set_status("先把会议邀请粘到上面的框里（整段，含会议号）。");
+        return;
+    }
+    let script = exe_dir().join("meeting-record.ps1");
+    if !script.is_file() {
+        set_status("找不到 meeting-record.ps1 —— 重新部署一次再试。");
+        return;
+    }
+    let inv = std::env::temp_dir().join("inklink-invite.txt");
+    if std::fs::write(&inv, text.as_bytes()).is_err() {
+        set_status("写临时文件失败，检查 %TEMP% 权限。");
+        return;
+    }
+    let stage = local_inklink_dir().join("meeting.stage");
+    let spawned = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+        .arg(&script)
+        .arg("-InviteFile")
+        .arg(&inv)
+        .arg("-StageFile")
+        .arg(&stage)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match spawned {
+        Ok(c) => {
+            // 编排脚本内部会调 record-voice / asr，各自有超时与锁兜底（见 #2/#3/#4）。
+            *MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
+            unsafe { SetTimer(hwnd, TIMER_MEET, 1000, None) };
+            set_status("听记中…入会后自动录音，点「停止听记」结束。");
+            UI.with(|u| unsafe { set_text(u.borrow().meeting_join_rec, "停止听记") });
+        }
+        Err(e) => set_status(&format!("听记没能启动：{e}")),
+    }
+}
+
+/// 正在跑的听记编排子进程（同一时刻只允许一个）。
+static MEETREC_CHILD: std::sync::Mutex<Option<std::process::Child>> =
+    std::sync::Mutex::new(None);
+const TIMER_MEET: usize = 3;
+
+/// WM_TIMER 每秒调一次：把 meeting.stage 最后一条刷到状态行；子进程退出即收尾。
+fn poll_meeting_stage(hwnd: HWND) {
+    let line = std::fs::read_to_string(local_inklink_dir().join("meeting.stage"))
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .next_back()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.split('|').next().unwrap_or("").to_string())
+        });
+    if let Some(l) = line {
+        set_status(&l);
+    }
+    let exited = {
+        let mut g = MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_mut() {
+            None => true,
+            Some(c) => c.try_wait().ok().flatten().is_some(),
+        }
+    };
+    if exited {
+        let _ = unsafe { KillTimer(hwnd, TIMER_MEET) };
+        *MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        UI.with(|u| unsafe { set_text(u.borrow().meeting_join_rec, "入会并听记") });
+    }
+}
+
 fn on_rec_toggle() {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -1406,6 +1507,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ID_MEETING_JOIN => on_meeting_join(),
                 ID_REC_TOGGLE => on_rec_toggle(),
                 ID_REC_TRANSCRIBE => on_rec_transcribe(hwnd),
+                ID_MEETING_JOIN_REC => on_meeting_join_rec(hwnd),
                 id => {
                     if let Some(page) = page_of_tab(id) {
                         let ui = UI.with(|u| u.borrow().to_snapshot());
@@ -1418,6 +1520,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             if wp == TIMER_ASR {
                 poll_asr_status(hwnd);
+            } else if wp == TIMER_MEET {
+                poll_meeting_stage(hwnd);
             }
             0
         }
