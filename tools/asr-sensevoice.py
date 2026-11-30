@@ -12,6 +12,25 @@ import os
 import time
 import wave
 
+
+def make_status_writer(path):
+    """返回一个写阶段的函数；--status 留空时是空操作。
+
+    格式一行一条：`阶段|ISO时间戳`，设置窗定时器读最后一条展示。
+    只写"加载模型/推理中/完成"这种诚实的阶段，SenseVoice 一次性 generate
+    没有流式进度，编不出百分比，就不装。
+    """
+    def stage(text):
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("%s|%s\n" % (text, time.strftime("%Y-%m-%dT%H:%M:%S")))
+        except OSError:
+            pass  # 状态是锦上添花，写不进去不影响转写本身
+    return stage
+
 import numpy as np
 from scipy.signal import resample_poly
 
@@ -43,19 +62,34 @@ def main():
     ap.add_argument("--seconds", type=float, default=120.0)
     ap.add_argument("--out", default="")
     ap.add_argument("--no-punc", action="store_true", help="不带外部标点模型（SenseVoice 自己也有断句）")
+    ap.add_argument("--status", default="", help="阶段状态文件（设置窗轮询展示，如 %LOCALAPPDATA%\\inklink\\asr.status）")
     args = ap.parse_args()
+
+    stage = make_status_writer(args.status)
+    if args.status:
+        # 每次转写从头写，设置窗只读最后一条；旧文件里上一次的成功/失败别串台。
+        try:
+            os.makedirs(os.path.dirname(args.status), exist_ok=True)
+            open(args.status, "w", encoding="utf-8").close()
+        except OSError:
+            pass
 
     audio, dur = read_wav(args.wav, args.start, args.seconds)
     print("读取: %.1f 秒 -> 16 kHz 单声道，样本 %d" % (dur, len(audio)))
+    stage("读取音频 %.0f 秒" % dur)
 
     from funasr import AutoModel
     from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-    t0 = time.time()
+    stage("加载模型（首次会下载约 500MB）")
+    t_load = time.time()
     kw = dict(model="iic/SenseVoiceSmall", vad_model="fsmn-vad", disable_update=True, hub="ms")
     if not args.no_punc:
         kw["punc_model"] = "ct-punc"
     model = AutoModel(**kw)
+    print("模型就绪 %.1fs" % (time.time() - t_load))
+    stage("推理中（%.0f 秒音频）" % dur)
+    t0 = time.time()
     res = model.generate(
         input=audio,
         cache={},
@@ -67,6 +101,7 @@ def main():
         sentence_timestamp=True,
     )
     el = time.time() - t0
+    stage("完成 推理%.1fs/总%.1fs" % (el, time.time() - t_load))
     import re, unicodedata
     def tidy(t):
         # SenseVoice 会插表情/事件标记（😊😷🎼），对会议纪要没用，去掉
@@ -110,4 +145,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        # 让设置窗看得到失败原因，而不是状态停在"推理中"永远不动。
+        make_status_writer(os.environ.get("ASR_STATUS_FILE", ""))("失败：%s" % e)
+        raise

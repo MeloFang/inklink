@@ -32,9 +32,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHLIKE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
     CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_NUMBER,
     ES_READONLY, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
+// SetTimer/KillTimer 轮询 asr.status 用
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 mod corpus;
 
@@ -133,6 +135,7 @@ struct Ui {
     record_dir: HWND,
     meeting_invite: HWND,
     rec_toggle: HWND,
+    rec_transcribe: HWND,
     status: HWND,
     /// 顶部六个页签（下标 = 页序）
     tabs: Vec<HWND>,
@@ -801,7 +804,7 @@ unsafe fn build_ui(hwnd: HWND) {
     label(p, "录音目录", X0, 296, 76);
     let record_dir = text(p, X0 + 80, 292, PAGE_W - 80, ID_REC_DIR);
     let rec_toggle = button(Some(p), "开始录音", X0, 322, 116, ID_REC_TOGGLE);
-    let _tr = button(Some(p), "转写录音", X0 + 128, 322, 116, ID_REC_TRANSCRIBE);
+    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 322, 116, ID_REC_TRANSCRIBE);
     when(
         p,
         "录音只在点按钮后开始，不上传；转写在后台跑，完成后同目录出 .md。录音目录留空 = %LOCALAPPDATA%\\inklink\\record。",
@@ -863,6 +866,7 @@ unsafe fn build_ui(hwnd: HWND) {
         record_dir,
         meeting_invite,
         rec_toggle,
+        rec_transcribe,
         status,
         tabs,
         pages: pages.into_inner(),
@@ -1222,9 +1226,20 @@ fn on_rec_toggle() {
     }
 }
 
-fn on_rec_transcribe() {
+fn on_rec_transcribe(hwnd: HWND) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    // 同一时刻只跑一个转写：上一个还没退出就先问一句，不并行抢模型。
+    {
+        let mut g = ASR_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(c) = g.as_mut() {
+            if c.try_wait().ok().flatten().is_none() {
+                set_status("上一次转写还没跑完，等它结束再点。");
+                return;
+            }
+        }
+        *g = None;
+    }
     let dir = record_dir();
     let latest = std::fs::read_dir(&dir).ok().and_then(|it| {
         it.flatten()
@@ -1242,6 +1257,7 @@ fn on_rec_transcribe() {
         return;
     }
     let out = wav.with_extension("md");
+    let status_file = local_inklink_dir().join("asr.status");
     let spawned = Command::new("python")
         .arg(&script)
         .arg("--wav")
@@ -1250,14 +1266,55 @@ fn on_rec_transcribe() {
         .arg("7200")
         .arg("--out")
         .arg(&out)
+        .arg("--status")
+        .arg(&status_file)
+        .env("ASR_STATUS_FILE", &status_file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     match spawned {
-        Ok(_) => set_status(&format!("转写已在后台开始，完成后生成：{}", out.display())),
+        Ok(c) => {
+            // 定时器只在转写期间开：每秒读一次 asr.status 最后一条刷新状态行，
+            // 到终态就关表。SenseVoice 没有流式进度，给的是诚实的阶段文本。
+            *ASR_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
+            unsafe { SetTimer(hwnd, TIMER_ASR, 1000, None) };
+            set_status("转写中：启动…");
+            UI.with(|u| unsafe { set_text(u.borrow().rec_transcribe, "转写中…") });
+        }
         Err(e) => set_status(&format!("转写没能启动（需要 python + funasr）：{e}")),
+    }
+}
+
+/// 正在跑的转写子进程（同一时刻只允许一个，见 on_rec_transcribe）。
+static ASR_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+const TIMER_ASR: usize = 2;
+
+/// WM_TIMER 每秒调一次：把 asr.status 最后一条阶段文本刷到状态行；
+/// 进程退出后关定时器（终态行本身已由脚本写进状态文件，用户还能回看）。
+fn poll_asr_status(hwnd: HWND) {
+    let line = std::fs::read_to_string(local_inklink_dir().join("asr.status"))
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .next_back()
+                .map(|l| l.split('|').next().unwrap_or("").to_string())
+        });
+    if let Some(l) = line {
+        set_status(&l);
+    }
+    let exited = {
+        let mut g = ASR_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_mut() {
+            None => true,
+            Some(c) => c.try_wait().ok().flatten().is_some(),
+        }
+    };
+    if exited {
+        let _ = unsafe { KillTimer(hwnd, TIMER_ASR) };
+        *ASR_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        UI.with(|u| unsafe { set_text(u.borrow().rec_transcribe, "转写录音") });
     }
 }
 
@@ -1348,13 +1405,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ID_IMPORT => on_import(),
                 ID_MEETING_JOIN => on_meeting_join(),
                 ID_REC_TOGGLE => on_rec_toggle(),
-                ID_REC_TRANSCRIBE => on_rec_transcribe(),
+                ID_REC_TRANSCRIBE => on_rec_transcribe(hwnd),
                 id => {
                     if let Some(page) = page_of_tab(id) {
                         let ui = UI.with(|u| u.borrow().to_snapshot());
                         show_page(&ui, page);
                     }
                 }
+            }
+            0
+        }
+        WM_TIMER => {
+            if wp == TIMER_ASR {
+                poll_asr_status(hwnd);
             }
             0
         }
@@ -1515,10 +1578,12 @@ mod tests {
     }
 
     #[test]
-    fn 页签_id_对应六页_别的_id_不算() {
+    fn 页签_id_对应全部页_别的_id_不算() {
+        // M5.5 加了「会议」页后共 7 页（输入/外观/学习/词库/AI/会议/关于）。
         assert_eq!(page_of_tab(2001), Some(0));
         assert_eq!(page_of_tab(2006), Some(5));
-        assert_eq!(page_of_tab(2007), None);
+        assert_eq!(page_of_tab(2007), Some(6));
+        assert_eq!(page_of_tab(2008), None);
         assert_eq!(page_of_tab(2000), None);
         assert_eq!(page_of_tab(ID_SAVE), None);
         assert_eq!(PAGE_TITLES[PAGE_ABOUT], "关于");
