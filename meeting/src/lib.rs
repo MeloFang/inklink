@@ -126,7 +126,7 @@ impl Invite {
             Client::Tencent => match no {
                 Some(no) => Some(Launch::Protocol {
                     target: format!("wemeet://page/join?meeting_code={no}"),
-                    why: "腾讯会议官方深链，带会议号直接入会",
+                    why: "腾讯会议深链已实测（2026-11-30：带会议号自动入会，无需确认页）",
                 }),
                 None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
             },
@@ -461,6 +461,20 @@ mod tests {
         assert_eq!(inv.client, Client::Tencent);
         assert!(inv.meeting_no.is_none(), "短链里没有数字号，别瞎编");
         assert!(matches!(inv.launch(), Some(Launch::Url { .. })));
+    }
+
+    /// 2026-11-30 真实 IM 卡片：文字里没写"腾讯会议"、也没有链接，图标是唯一线索
+    /// 但文字解析看不见图标。主人拍板：暂不加"9 位号→腾讯"推断（别的客户端可能也用 9 位号）。
+    #[test]
+    fn 纯卡片没客户端线索就诚实手动入会() {
+        let inv = parse("柒的快速会议\n会议已经开始，请尽快加入会议\n会议号:632 767 770");
+        assert_eq!(inv.client, Client::Unknown);
+        assert_eq!(inv.meeting_no.as_deref(), Some("632767770"));
+        assert_eq!(inv.subject.as_deref(), Some("柒的快速会议"));
+        match inv.launch() {
+            Some(Launch::Manual { meeting_no, .. }) => assert_eq!(meeting_no, "632767770"),
+            other => panic!("无链接无关键词应诚实 Manual，实际 {other:?}"),
+        }
     }
 
     #[test]
