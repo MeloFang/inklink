@@ -1188,33 +1188,48 @@ OV 级签名，但硬性前提是"构建能从你自己的仓库可验证"——
 于是桌面上多一个终端窗口常驻。`installer\install.ps1` 当年正因为"每次登录都闪一个黑框"把自启
 删了——两个安装器长期互相矛盾（setup 写、install.ps1 删），谁后跑听谁的。
 
-**已选方案：改成计划任务（2026-12-01 已实施并实测）**
+**已选方案：新增 2 KB 预热器 `inklink-warm.exe`（2026-12-01 已实施并实测）**
 
-`schtasks /Create /SC ONLOGON /TN inklink-engine /TR "<引擎>" /RL LIMITED`。理由：计划任务默认
-不给窗口，既保住"登录就预热"，又不糊用户一脸终端；引擎零改动，不加新进程，发布物不多一个文件。
+链路：`HKCU\...\Run\inklink-engine` → `C:\Program Files\inklink\inklink-warm.exe`（GUI 子系统，
+自己不出窗）→ `CreateProcessW(..., CREATE_NO_WINDOW)` 拉起引擎 → 预热器立刻退出。
 
-| 位置 | 改动 |
+为什么是这条路，而不是另外三条（都试过或算过）：
+
+| 方案 | 结论 |
 |:---|:---|
-| `installer\setup\src\main.rs` | 新增 `ensure_warm_task` / `remove_warm_task`；装时建任务、卸时删任务；不再写 Run 键（旧值由 `cleanup_legacy_install` 清掉） |
-| `installer\install.ps1` | Step 5 由"清理自启"改为"建预热任务 + 清旧 Run 值"（顺手补了 UTF-8 BOM，之前没有，PS 5.1 会按 ANSI 读中文） |
-| `installer\uninstall.ps1` | 删任务，否则卸载后每次登录还去拉已经删掉的引擎 |
+| Run 直接挂 `rime-server.exe` | ❌ 就是这次弹窗的成因（console 子系统，登录开终端窗口并常驻） |
+| 计划任务 `/SC ONLOGON` 挂引擎 | ❌ **实测会杀引擎**：任务拉起的引擎以 `0xC000013A`（STATUS_CONTROL_C_EXIT，控制台被回收）退出，十几分钟后就没了；`LastTaskResult=3221225786` |
+| 引擎改编 `/SUBSYSTEM:WINDOWS` | ❌ `--selftest` 在 PowerShell 里不再被等待、输出会丢，CI 与手工验证全受影响 |
+| **GUI 预热器 + `CREATE_NO_WINDOW`** | ✅ 与 TSF DLL 首次打字时的拉起方式完全一致（那条路已跑几个月），引擎零改动 |
 
-**实测（本机，都是当次跑出来的）**：
+预热器还做了两件必须做的事：先探 `\\.\pipe\inklink-engine`（活着就直接退出，**绝不起第二个引擎**），
+以及把三个标准流都指向 NUL（不继承预热器句柄，否则父进程一退出引擎会收到控制台关闭事件）。
 
-1. 删 Run 值 + 建任务 + 杀引擎 + `Start-ScheduledTask` → 引擎 pid 起来，
-   `MainWindowHandle = 0`、**没有 `WindowsTerminal` 进程**，其 `conhost` **无顶层窗口**（枚举
-   `EnumWindows` 结果为空）→ 真的不出窗。
-2. 同一时刻引擎日志：`maintenance done` → `exact session=… ready` → `session=… ready` →
-   `listening on \\.\pipe\inklink-engine`，即"登录即热好"成立。
-3. `installer\setup` 用 `cargo build --release` 编过，`--selftest` 77 项仍全过（引擎侧没动）。
+**改到的地方**：
+
+| 文件 | 改动 |
+|:---|:---|
+| `warm/`（新 crate） | `inklink-warm.exe`：读 `HKLM\SOFTWARE\inklink\EnginePath`，探管道，`CREATE_NO_WINDOW` 拉起，写一行 `%LOCALAPPDATA%\inklink\warm.log` |
+| `installer\setup\src\main.rs` | Run 写预热器路径；卸载时删 Run 值（改用 `RegDeleteValueW`，以前写空 REG_SZ 会留残值）+ 删旧任务 |
+| `installer\install.ps1` | Step 5 改为写 Run → 预热器 + 删旧任务；顺手补 UTF-8 BOM（之前没有，PS 5.1 按 ANSI 读中文） |
+| `installer\uninstall.ps1` | 删 Run 值 + 删旧任务 |
+| `tools\deploy-local.ps1` | 编预热器、拷到安装目录、写 Run、删旧任务 |
+| `tools\release.ps1` | 打包前编预热器并放进 payload（CI 走的就是它，所以发布包自动带上） |
+| `tools\version.ps1` / `.gitignore` | 版本号同步 `warm/Cargo.toml`；忽略 `warm/target/` |
+
+**实测（本机，当次跑出来的）**：
+
+1. 引擎不在 → 用 explorer 拉起预热器（模拟登录，脱离当前会话进程树）→ 8 秒后
+   `rime-server` pid 起来、`MainWindowHandle=0`、没有多余的 `WindowsTerminal`，
+   `warm.log` 记到 `warm: spawned -> C:\inklink-engine\rime-server.exe`。
+2. 管道通：`Invoke-InklinkEngineAlive` = true，`nihao → 你好 | 拟好 | 利好`。
+3. 引擎在跑时再跑预热器：探到管道直接退出，不会起第二个（逻辑见 `engine_alive()`）。
+4. `installer\setup` 与 `warm` 都 `cargo build --release` 通过（离线，用本地缓存）。
 
 **还没验证的（别当已完成）**：
 
-- 重启后从零走一遍：登录 → 不碰键盘 30 秒 → 打 `nihao` 直接出候选、桌面无窗口。
-- 已发出去的 2.2.26 setup 仍是旧行为（写 Run 键），要等下一个版本才把这条修给同事。
-
-**留下的兜底**：`tools\deploy-local.ps1` 换引擎时照样 `Stop-Process` 再起，部署即预热；即使任务被
-杀软禁用，DLL 第一次打字仍会 `CREATE_NO_WINDOW` 按需拉起，只是慢几秒。
+- **重启实测**：登录 → 不碰键盘 30 秒 → 打 `nihao` 直接出候选、桌面无任何窗口。
+- 已发出去的 2.2.26 安装包仍是旧行为（Run 写引擎），要等下个版本才把这条修给同事。
 
 **不做什么**：不删 `start_maintenance`；不改 `/SUBSYSTEM:WINDOWS`（会破坏 `--selftest` 在
 PowerShell 里的输出与等待语义）；不在 `DllMain` 里起线程（ADR-0006）；不自建常驻守护进程。

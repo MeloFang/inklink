@@ -42,7 +42,8 @@ function Set-InklinkVersion {
         @{ Path = 'tsf/Cargo.toml'; Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" },
         @{ Path = 'ui/Cargo.toml';  Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" },
         @{ Path = 'settings/Cargo.toml'; Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" },
-        @{ Path = 'installer/setup/Cargo.toml'; Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" }
+        @{ Path = 'installer/setup/Cargo.toml'; Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" },
+        @{ Path = 'warm/Cargo.toml'; Pattern = '^version\s*=\s*".*"'; Replacement = "version = `"$Version`"" }
     )
     foreach ($t in $targets) {
         $p = Join-Path $root $t.Path

@@ -299,26 +299,26 @@ fn cleanup_legacy_install() {
     println!("  旧版清理完成，保留用户词库和设置");
 }
 
-/// 开机预热计划任务的名字。
-///
-/// 为什么不用 Run 键：`rime-server.exe` 是 **console 子系统**，写进
-/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 会在登录时拉起一个终端窗口并常驻
-/// ——2026-12-01 实测：引擎父进程是 explorer.exe，同一秒冒出 `conhost.exe` +
-/// `WindowsTerminal.exe`，用户桌面上就多一个 PowerShell 样子的黑窗。
-/// 计划任务默认不给窗口，是"后台常驻、无窗口"的标准做法。
+/// 开机预热器（GUI 子系统，不出窗口）：Run 里指向它，由它把引擎拉起来。
+const WARM_EXE: &str = r"C:\Program Files\inklink\inklink-warm.exe";
+/// 预热任务名：早期版本用过计划任务，现在只在清理时用到这个名字。
 const WARM_TASK: &str = "inklink-engine";
 
-/// 建/更新开机预热任务。失败不致命：引擎还有"DLL 第一次打字时按需拉起"这条兜底。
-fn ensure_warm_task(engine_exe: &Path) -> bool {
-    let tr = format!("\"{}\"", engine_exe.display());
-    matches!(
-        Command::new("schtasks")
-            .args([
-                "/Create", "/F", "/SC", "ONLOGON", "/TN", WARM_TASK, "/TR", &tr, "/RL", "LIMITED",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status(),
-        Ok(s) if s.success()
+/// 写/覆盖开机预热项：Run 指向 `inklink-warm.exe`（GUI 子系统，自己不出窗口），
+/// 由它用 `CREATE_NO_WINDOW` 把引擎拉起来——和 DLL 第一次打字时的拉起方式一致。
+///
+/// **为什么不直接写引擎**：`rime-server.exe` 是 console 子系统，挂 Run 会在登录时被系统
+/// 开一个终端窗口并常驻（2026-12-01 实测：引擎父进程 explorer，同一秒冒出 conhost +
+/// WindowsTerminal，用户看到就是一个 PowerShell 样子的黑窗）。
+///
+/// **为什么不用计划任务**：也实测过——任务拉起的引擎会在十几分钟内以 `0xC000013A`
+/// （STATUS_CONTROL_C_EXIT，控制台被回收）退出，引擎直接没了。
+fn ensure_warm_autostart() -> bool {
+    reg_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        Some("inklink-engine"),
+        &format!("\"{}\"", WARM_EXE),
     )
 }
 
@@ -829,10 +829,11 @@ fn install() -> Result<(), String> {
     }
 
     println!("设置开机预热…");
-    if ensure_warm_task(&engine_exe) {
-        println!("  已登记计划任务：登录后在后台预热引擎（不出窗口）");
+    remove_warm_task(); // 清掉旧版本用计划任务做预热的残留
+    if ensure_warm_autostart() {
+        println!("  已登记登录预热：inklink-warm.exe 会在后台拉起引擎（不出窗口）");
     } else {
-        println!("  警告：预热任务创建失败，首次打字时引擎会按需启动（慢几秒）");
+        println!("  警告：预热登记失败，首次打字时引擎会按需启动（慢几秒）");
     }
 
     println!("加入输入法列表…");
@@ -923,8 +924,11 @@ fn uninstall() -> Result<(), String> {
             &mut disp,
         ) == 0
         {
-            let name = wide("inklink-engine");
-            RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, std::ptr::null(), 0);
+            // 用 RegDeleteValueW 真删：写空 REG_SZ 会留下一个空值，Run 里看着还在
+            for name in ["inklink-engine", "inklink-ui"] {
+                let n = wide(name);
+                windows_sys::Win32::System::Registry::RegDeleteValueW(key, n.as_ptr());
+            }
             RegCloseKey(key);
         }
     }

@@ -93,6 +93,14 @@ $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe（先跑 tools\deploy-local.ps1 或 cargo build -p inklink-settings --release）" }
 Copy-Item $settingsExe (Join-Path $files 'inklink-settings.exe') -Force
 
+# 开机预热器（登录时 Run 指向它，它用 CREATE_NO_WINDOW 拉引擎；自身是 GUI 子系统不出窗）
+$warmLog = Join-Path $env:TEMP 'inklink-warm-cargo.log'
+$warmExe = Join-Path $root 'warm\target\release\inklink-warm.exe'
+& cargo build --release --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog
+if (-not (Test-Path $warmExe)) { & cargo build --release --offline --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog }
+if (-not (Test-Path $warmExe)) { throw "预热器构建失败：$warmExe（日志 $warmLog）" }
+Copy-Item $warmExe (Join-Path $files 'inklink-warm.exe') -Force
+
 # 会议页（M5.5）的三件套：设置在 exe 同目录找它们
 $meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
 if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force }

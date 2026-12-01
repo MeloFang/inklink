@@ -113,5 +113,6 @@ msg.txt
 
 # 会议解析探针的构建产物
 /meeting/target/
+/warm/target/
 # WorkBuddy 会话记忆（本地，不入库）
 /.workbuddy/

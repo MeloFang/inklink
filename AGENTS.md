@@ -50,6 +50,9 @@ inklink/
 │  └─ build.rs           把 VERSION 编进 DLL
 ├─ ui/                   【已退役，源码留作回退】旧独立浮条进程（1.1.10 起不构建/不部署/不自启，见 ADR-0008）
 ├─ settings/             设置窗 inklink-settings.exe（P2a：一页原生小窗；P4b 加了 AI 三项，只改 HKCU\Software\inklink\Config）
+├─ warm/                 【登录预热】inklink-warm.exe（GUI 子系统，不出窗）：探管道 →
+│                          CREATE_NO_WINDOW 拉起 rime-server 后退出；Run 键指向它，
+│                          不要改成直接挂引擎（console 子系统会在登录时弹终端窗口，见 PLAN）
 ├─ meeting/              【M5.5 探针】会议邀请解析独立 crate（lib + inklink-meeting.exe）：
 │                         粘邀请文本/链接 → 抽出客户端/会议号/唤起方式；零依赖、可单测
 ├─ rime-server/          C++ 引擎服务（链 librime，x86）

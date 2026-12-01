@@ -198,19 +198,26 @@ if (-not (Get-Process rime-server -ErrorAction SilentlyContinue)) {
     }
 }
 
-# ── 开机预热：计划任务，不写 Run 键 ───────────────────────────
-# rime-server 是 console 子系统，挂 Run 会在登录时开一个终端窗口并常驻
+# ── 开机预热：Run 指向 inklink-warm.exe（GUI，不出窗口）─────────
+# rime-server 是 console 子系统：直接挂 Run，登录时系统会开一个终端窗口并常驻
 # （2026-12-01 实测：引擎父进程 explorer，同一秒冒出 conhost + WindowsTerminal）。
-# 计划任务默认不给窗口，既保留"登录就预热"，又不糊用户一脸终端。
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-if (Get-ItemProperty $runKey -Name 'inklink-engine' -ErrorAction SilentlyContinue) {
-    Remove-ItemProperty -Path $runKey -Name 'inklink-engine' -ErrorAction SilentlyContinue
-    Write-Host '  已清掉 Run 键里的 inklink-engine（改计划任务预热）' -ForegroundColor Green
-}
-if (-not (Get-ScheduledTask -TaskName 'inklink-engine' -ErrorAction SilentlyContinue)) {
-    & schtasks /Create /F /SC ONLOGON /TN 'inklink-engine' /TR ""$ENG\rime-server.exe"" /RL LIMITED *> $null
-    if ($LASTEXITCODE -eq 0) { Write-Host '  已登记开机预热任务' -ForegroundColor Green }
-    else { Write-Host '  警告：预热任务创建失败（引擎仍按需拉起，只是慢几秒）' -ForegroundColor Yellow }
+# 计划任务那条也试过：任务拉起的引擎会以 0xC000013A（控制台被回收）十几分钟内退出，废弃。
+$warmSrc = Join-Path $root 'warm\target\release\inklink-warm.exe'
+$warmLog = Join-Path $env:TEMP 'inklink-warm-cargo.log'
+& cargo build --release --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog
+if (-not (Test-Path $warmSrc)) { & cargo build --release --offline --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog }
+if (Test-Path $warmSrc) {
+    $warmDst = Join-Path $PF 'inklink-warm.exe'
+    try {
+        Copy-Item $warmSrc $warmDst -Force -ErrorAction Stop
+        Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'inklink-engine' -Value "`"$warmDst`""
+        & schtasks /Delete /F /TN 'inklink-engine' 2>$null | Out-Null
+        Write-Host '  开机预热已指向 inklink-warm.exe' -ForegroundColor Green
+    } catch {
+        Write-Host "  预热器跳过（可能被占用）：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host '  警告：预热器没编出来，登录不预热（引擎仍按需拉起）' -ForegroundColor Yellow
 }
 
 # ── 模糊音配置 ─────────────────────────────────────────────────

@@ -172,16 +172,15 @@ Step 5 '设置开机预热...'
 # 计划任务默认不给窗口，同时保住"登录就预热"的好处；老版本写在 Run 里的那条顺手清掉。
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Remove-ItemProperty -Path $run -Name 'inklink-engine' -ErrorAction SilentlyContinue
-$engineExe = Join-Path $ENG 'rime-server.exe'
-if (Test-Path $engineExe) {
-    & schtasks /Create /F /SC ONLOGON /TN 'inklink-engine' /TR "`"$engineExe`"" /RL LIMITED *> $null
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "  已登记计划任务：登录后后台预热引擎（不出窗口）"
-    } else {
-        Write-Host "  警告：预热任务创建失败，首次打字时引擎会按需启动（慢几秒）" -ForegroundColor Yellow
-    }
+# 老版本试过用计划任务预热：任务拉起的引擎会以 0xC000013A（控制台被回收）十几分钟内退出，
+# 这条已经废弃，装的时候顺手把残留任务删掉。
+& schtasks /Delete /F /TN 'inklink-engine' 2>$null | Out-Null
+$warmExe = Join-Path $PF 'inklink-warm.exe'
+if (Test-Path $warmExe) {
+    Set-ItemProperty -Path $run -Name 'inklink-engine' -Value "`"$warmExe`""
+    Write-Host "  已登记登录预热：inklink-warm.exe 在后台拉起引擎（不出窗口）"
 } else {
-    Write-Host "  警告：找不到 $engineExe，跳过预热任务" -ForegroundColor Yellow
+    Write-Host "  警告：找不到 $warmExe，登录不预热（首次打字时引擎按需启动，慢几秒）" -ForegroundColor Yellow
 }
 
 # ── 6. 加入输入法列表 ──────────────────────────────────────────
