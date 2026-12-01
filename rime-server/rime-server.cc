@@ -8,7 +8,8 @@
 //   响应: [u32 count LE] + count * ([u16 len LE][UTF-8 候选词])
 //
 // 编译（x86）：
-//   cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MD rime-server.cc advapi32.lib /Fe:rime-server.exe
+//   cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MD rime-server.cc advapi32.lib winhttp.lib user32.lib /Fe:rime-server.exe
+//   （2026-12-01 补：AI 的 PostMessageW 要 user32、HTTP 要 winhttp，原注释漏了两个）
 
 #include <windows.h>
 #include <winhttp.h>
