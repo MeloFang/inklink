@@ -207,8 +207,15 @@ if (-not (Get-Process rime-server -ErrorAction SilentlyContinue)) {
 # 计划任务那条也试过：任务拉起的引擎会以 0xC000013A（控制台被回收）十几分钟内退出，废弃。
 $warmSrc = Join-Path $root 'warm\target\release\inklink-warm.exe'
 $warmLog = Join-Path $env:TEMP 'inklink-warm-cargo.log'
+# cargo 会把进度写到 stderr，而脚本全局是 $ErrorActionPreference = 'Stop'，
+# 那样任何一行输出都变成终止错误（release.ps1 里踩过同一个坑）。临时切回 Continue。
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 & cargo build --release --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog
-if (-not (Test-Path $warmSrc)) { & cargo build --release --offline --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog }
+if (-not (Test-Path $warmSrc)) {
+    & cargo build --release --offline --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog
+}
+$ErrorActionPreference = $prevEap
 if (Test-Path $warmSrc) {
     $warmDst = Join-Path $PF 'inklink-warm.exe'
     try {
