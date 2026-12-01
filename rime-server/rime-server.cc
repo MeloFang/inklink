@@ -2621,12 +2621,14 @@ int main(int argc, char** argv) {
     setup(&traits);
     initialize(&traits);
 
-    // 冷启动不再"编译完才接客"（2026-12-01 主人实测"一开机打字卡死"）。
-    // 以前 initialize 之后又 start_maintenance(True) 强制全量重编译并同步 join，
-    // 单核烧满几十秒期间不建会话、不开管道，按键全堵 → 冷启动打字卡死；
-    // 那次改动把 join 挪后台后又因"部署态未就绪就建会话"两次 create session failed。
-    // initialize(=deployer_initialize) 本身已把上一次构建的产物装好，装完即可建会话，
-    // 不必再额外 start_maintenance/join。
+    // 冷启动"打字卡"的真正解法见 git 历史：librime 需要 start_maintenance 把 build
+    // 产物装载进内存，之后才能建会话；去掉它 → create session failed 暴毙。冷启动慢的
+    // 根因不是这段，而是"开机时没人先把它热好"，交给开机自启 + 部署脚本重启预热解决。
+    if (start_maintenance(True)) {
+        join_maintenance();
+    }
+    logf("maintenance done");
+
     g_session = create_session();
     if (!g_session) {
         logf("create session failed");
