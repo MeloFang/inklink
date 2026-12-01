@@ -53,6 +53,9 @@ foreach ($k in @(
 }
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'inklink-engine' -ErrorAction SilentlyContinue
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'inklink-ui' -ErrorAction SilentlyContinue
+# 开机预热的计划任务：不删的话每次登录还会去拉已经删掉的引擎
+& schtasks /Delete /F /TN 'inklink-engine' 2>$null | Out-Null
+
 
 # 4. 删文件
 Write-Host '[4/5] 删除文件...'

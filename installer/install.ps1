@@ -1,4 +1,4 @@
-# inklink 输入法安装脚本（带日志）
+﻿# inklink 输入法安装脚本（带日志）
 #
 # 用法：右键「以管理员身份运行」install.cmd
 # 日志：C:\Users\Public\inklink-install.log
@@ -164,14 +164,25 @@ foreach ($f in @('uninstall.ps1', 'uninstall.cmd', 'diagnose.ps1', 'diagnose.cmd
     if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
 }
 
-# ── 5. 不设开机自启（引擎由输入法按需拉起）────────────────────
+# ── 5. 开机预热（计划任务，不出窗口）──────────────────────────
 Write-Host ''
-Step 5 '清理开机自启...'
-# 以前在 Run 里挂 rime-server.exe：它是控制台程序，每次登录都闪一个黑框。
-# 现在引擎由 DLL 在第一次打字时用 CREATE_NO_WINDOW 拉起，自启既没必要也难看。
-# 这一段保留是为了把老版本留下的那条删掉。
+Step 5 '设置开机预热...'
+# 不能写 Run 键：rime-server.exe 是 console 子系统，登录时会被系统开出一个终端窗口并常驻
+# （2026-12-01 实测：引擎父进程 explorer，同一秒冒出 conhost + WindowsTerminal）。
+# 计划任务默认不给窗口，同时保住"登录就预热"的好处；老版本写在 Run 里的那条顺手清掉。
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Remove-ItemProperty -Path $run -Name 'inklink-engine' -ErrorAction SilentlyContinue
+$engineExe = Join-Path $ENG 'rime-server.exe'
+if (Test-Path $engineExe) {
+    & schtasks /Create /F /SC ONLOGON /TN 'inklink-engine' /TR "`"$engineExe`"" /RL LIMITED *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  已登记计划任务：登录后后台预热引擎（不出窗口）"
+    } else {
+        Write-Host "  警告：预热任务创建失败，首次打字时引擎会按需启动（慢几秒）" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "  警告：找不到 $engineExe，跳过预热任务" -ForegroundColor Yellow
+}
 
 # ── 6. 加入输入法列表 ──────────────────────────────────────────
 # 这一段最容易在「非中文系统 / 精简系统」上失败（Windows.Globalization 模块

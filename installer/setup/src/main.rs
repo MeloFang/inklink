@@ -299,6 +299,36 @@ fn cleanup_legacy_install() {
     println!("  旧版清理完成，保留用户词库和设置");
 }
 
+/// 开机预热计划任务的名字。
+///
+/// 为什么不用 Run 键：`rime-server.exe` 是 **console 子系统**，写进
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 会在登录时拉起一个终端窗口并常驻
+/// ——2026-12-01 实测：引擎父进程是 explorer.exe，同一秒冒出 `conhost.exe` +
+/// `WindowsTerminal.exe`，用户桌面上就多一个 PowerShell 样子的黑窗。
+/// 计划任务默认不给窗口，是"后台常驻、无窗口"的标准做法。
+const WARM_TASK: &str = "inklink-engine";
+
+/// 建/更新开机预热任务。失败不致命：引擎还有"DLL 第一次打字时按需拉起"这条兜底。
+fn ensure_warm_task(engine_exe: &Path) -> bool {
+    let tr = format!("\"{}\"", engine_exe.display());
+    matches!(
+        Command::new("schtasks")
+            .args([
+                "/Create", "/F", "/SC", "ONLOGON", "/TN", WARM_TASK, "/TR", &tr, "/RL", "LIMITED",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status(),
+        Ok(s) if s.success()
+    )
+}
+
+fn remove_warm_task() {
+    let _ = Command::new("schtasks")
+        .args(["/Delete", "/F", "/TN", WARM_TASK])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 /// 稳健地覆盖一个文件：先写同目录临时文件，再 `MoveFileExW` 原子替换。
 ///
 /// 为什么要这么绕：直接 `fs::write` 覆盖 Program Files 里的同名文件时，
@@ -798,13 +828,12 @@ fn install() -> Result<(), String> {
         return Err("写应用列表卸载登记失败".into());
     }
 
-    println!("设置开机自启…");
-    let _ = reg_sz(
-        HKEY_CURRENT_USER,
-        r"Software\Microsoft\Windows\CurrentVersion\Run",
-        Some("inklink-engine"),
-        &format!("\"{}\"", engine_exe.display()),
-    );
+    println!("设置开机预热…");
+    if ensure_warm_task(&engine_exe) {
+        println!("  已登记计划任务：登录后在后台预热引擎（不出窗口）");
+    } else {
+        println!("  警告：预热任务创建失败，首次打字时引擎会按需启动（慢几秒）");
+    }
 
     println!("加入输入法列表…");
     let listed = add_to_language_list();
@@ -899,6 +928,9 @@ fn uninstall() -> Result<(), String> {
             RegCloseKey(key);
         }
     }
+
+    // 停机预热任务：不清掉的话，卸载后每次登录还会尝试拉起已经删掉的引擎
+    remove_warm_task();
 
     // 文件删除：能删的立刻删；删不掉的登记成「重启后删除」。
     // 这一步是正规安装器（搜狗/微软拼音）的做法：explorer、微信把 DLL 加载进内存后

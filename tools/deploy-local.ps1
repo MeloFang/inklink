@@ -198,6 +198,21 @@ if (-not (Get-Process rime-server -ErrorAction SilentlyContinue)) {
     }
 }
 
+# ── 开机预热：计划任务，不写 Run 键 ───────────────────────────
+# rime-server 是 console 子系统，挂 Run 会在登录时开一个终端窗口并常驻
+# （2026-12-01 实测：引擎父进程 explorer，同一秒冒出 conhost + WindowsTerminal）。
+# 计划任务默认不给窗口，既保留"登录就预热"，又不糊用户一脸终端。
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (Get-ItemProperty $runKey -Name 'inklink-engine' -ErrorAction SilentlyContinue) {
+    Remove-ItemProperty -Path $runKey -Name 'inklink-engine' -ErrorAction SilentlyContinue
+    Write-Host '  已清掉 Run 键里的 inklink-engine（改计划任务预热）' -ForegroundColor Green
+}
+if (-not (Get-ScheduledTask -TaskName 'inklink-engine' -ErrorAction SilentlyContinue)) {
+    & schtasks /Create /F /SC ONLOGON /TN 'inklink-engine' /TR ""$ENG\rime-server.exe"" /RL LIMITED *> $null
+    if ($LASTEXITCODE -eq 0) { Write-Host '  已登记开机预热任务' -ForegroundColor Green }
+    else { Write-Host '  警告：预热任务创建失败（引擎仍按需拉起，只是慢几秒）' -ForegroundColor Yellow }
+}
+
 # ── 模糊音配置 ─────────────────────────────────────────────────
 # 按 rime-config\fuzzy.yaml 生成引擎的 luna_pinyin_simp.custom.yaml；
 # 内容没变就什么都不做（不会白白重启引擎）

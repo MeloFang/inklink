@@ -1174,34 +1174,50 @@ OV 级签名，但硬性前提是"构建能从你自己的仓库可验证"——
 **结论：这条路不要再试**。librime 要求 deploy 完成后才能建会话，这个契约改不动；"卡"不是
 引擎的 bug，而是"开机时没人提前把它热好"。
 
-**当前缓解（🟡 只落了一半）**：
+**弹窗是怎么来的（2026-12-01 15:30 实测，进程树为证）**：
 
-- ✅ `tools\deploy-local.ps1` 换引擎前会 `Stop-Process` 再起，**部署即预热**（开发机够用）。
-- ⚠️ 登录预热没真正收口：`installer\setup\src\main.rs` 写
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\inklink-engine = "<引擎路径>"`；但
-  `rime-server.exe` 是 **console 子系统**（PE subsystem = 3，已核），照这个配置 Run 直起应该会
-  在桌面上留一个黑框并常驻（**推断，未重启实测**）。`installer\install.ps1` 当初正因为"每次
-  登录都闪一个黑框"把这条**删掉**了——两个安装器现在互相矛盾：**setup 写、install.ps1 删**，
-  谁后跑听谁的。
+`installer\setup` 把引擎写进 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，而
+`rime-server.exe` 是 **console 子系统**（PE subsystem = 3）。登录时系统为它开控制台：
 
-**候选方案（都没实施，按推荐顺序）**：
+| 证据 | 值 |
+|:---|:---|
+| 本次开机 | 15:29:58 |
+| `rime-server.exe` 启动 | 15:30:54，**父进程 explorer.exe** → 就是 Run 键拉起的 |
+| 同一秒冒出的窗口宿主 | `conhost.exe` + `WindowsTerminal.exe -Embedding` |
 
-| 方案 | 做法 | 代价 / 风险 |
-|:---|:---|:---|
-| A | 引擎改编 `/SUBSYSTEM:WINDOWS` + `/ENTRY:wWinMainCRTStartup`，要控制台时再 `AllocConsole` | 一个编译参数 + 入口点；Run 不闪框，最干净，但要确认 `printf` 日志走文件不受影响 |
-| B | 加个 2 KB 的 `inklink-warm.exe`（GUI 子系统，`CreateProcessW` + `CREATE_NO_WINDOW` 拉引擎）挂 Run | 多一个发布文件，引擎零改动 |
-| C | 计划任务「登录时」启动（本身不显窗口） | 零代码；可能被杀软/组策略禁用，失败静默 |
-| D | DLL 侧预热：输入法 `Activate` 时异步拉起引擎 | 只把等待挪早，冷开机仍可能撞上；还要防重复拉起 |
+于是桌面上多一个终端窗口常驻。`installer\install.ps1` 当年正因为"每次登录都闪一个黑框"把自启
+删了——两个安装器长期互相矛盾（setup 写、install.ps1 删），谁后跑听谁的。
 
-**验收标准（都还没跑，别当已完成）**：
+**已选方案：改成计划任务（2026-12-01 已实施并实测）**
 
-1. 重启 → 不碰键盘等 30 秒 → 打 `nihao` 直接出候选；桌面无黑框、任务栏无多余窗口。
-2. 任务管理器杀掉 `rime-server` → 立刻打字：首键 ≤ 2 秒出候选，或候选窗明确显示"正在启动"，
-   不允许静默无响应。
-3. `deploy-local.ps1 -NoBump` 后引擎日志有新的一条 `maintenance done` + `session ready`，
-   不出现 `create session failed`。
+`schtasks /Create /SC ONLOGON /TN inklink-engine /TR "<引擎>" /RL LIMITED`。理由：计划任务默认
+不给窗口，既保住"登录就预热"，又不糊用户一脸终端；引擎零改动，不加新进程，发布物不多一个文件。
 
-**不做什么**：不删 `start_maintenance`；不在 `DllMain` 里起线程（ADR-0006）；不自建常驻守护进程。
+| 位置 | 改动 |
+|:---|:---|
+| `installer\setup\src\main.rs` | 新增 `ensure_warm_task` / `remove_warm_task`；装时建任务、卸时删任务；不再写 Run 键（旧值由 `cleanup_legacy_install` 清掉） |
+| `installer\install.ps1` | Step 5 由"清理自启"改为"建预热任务 + 清旧 Run 值"（顺手补了 UTF-8 BOM，之前没有，PS 5.1 会按 ANSI 读中文） |
+| `installer\uninstall.ps1` | 删任务，否则卸载后每次登录还去拉已经删掉的引擎 |
+
+**实测（本机，都是当次跑出来的）**：
+
+1. 删 Run 值 + 建任务 + 杀引擎 + `Start-ScheduledTask` → 引擎 pid 起来，
+   `MainWindowHandle = 0`、**没有 `WindowsTerminal` 进程**，其 `conhost` **无顶层窗口**（枚举
+   `EnumWindows` 结果为空）→ 真的不出窗。
+2. 同一时刻引擎日志：`maintenance done` → `exact session=… ready` → `session=… ready` →
+   `listening on \\.\pipe\inklink-engine`，即"登录即热好"成立。
+3. `installer\setup` 用 `cargo build --release` 编过，`--selftest` 77 项仍全过（引擎侧没动）。
+
+**还没验证的（别当已完成）**：
+
+- 重启后从零走一遍：登录 → 不碰键盘 30 秒 → 打 `nihao` 直接出候选、桌面无窗口。
+- 已发出去的 2.2.26 setup 仍是旧行为（写 Run 键），要等下一个版本才把这条修给同事。
+
+**留下的兜底**：`tools\deploy-local.ps1` 换引擎时照样 `Stop-Process` 再起，部署即预热；即使任务被
+杀软禁用，DLL 第一次打字仍会 `CREATE_NO_WINDOW` 按需拉起，只是慢几秒。
+
+**不做什么**：不删 `start_maintenance`；不改 `/SUBSYSTEM:WINDOWS`（会破坏 `--selftest` 在
+PowerShell 里的输出与等待语义）；不在 `DllMain` 里起线程（ADR-0006）；不自建常驻守护进程。
 
 ### 纠错探针怎么工作（2026 10 27）
 
