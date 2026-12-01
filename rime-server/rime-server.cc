@@ -2619,10 +2619,17 @@ int main(int argc, char** argv) {
     setup(&traits);
     initialize(&traits);
 
+    // 词库编译（maintenance）扔后台，主线程直接建会话开管道：
+    // 开机后用户立刻打字，用的是**上一次**的构建结果，零等待——以前同步 join
+    // 到全量编译完才接客（单核烧满几十秒），冷启动打字堵成"破软件一开机就卡"
+    // （2026-12-01 主人实测）。librime 编译是分批小任务、和查询在锁上交错，
+    // 所以期间查询照常应答；跑完新词库/新配置自动生效，用户全程无感。
     if (start_maintenance(True)) {
-        join_maintenance();
+        std::thread([join_maintenance] {
+            join_maintenance();
+            logf("maintenance done (background)");
+        }).detach();
     }
-    logf("maintenance done");
 
     g_session = create_session();
     if (!g_session) {
