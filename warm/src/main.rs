@@ -39,7 +39,10 @@ const FALLBACK_ENGINE: &str = r"C:\inklink-engine\rime-server.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn wide(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsString::from(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// 管道连得上 = 引擎活着。连不上就当作没起。
@@ -47,7 +50,11 @@ fn wide(s: &str) -> Vec<u16> {
 /// 直接按路径打开命名管道（`std::fs` 能打开管道），不引入整套客户端：
 /// 这里只关心"有没有人在听"，读完立刻关掉，不打扰引擎。
 fn engine_alive() -> bool {
-    std::fs::OpenOptions::new().read(true).write(true).open(PIPE).is_ok()
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(PIPE)
+        .is_ok()
 }
 
 fn engine_path() -> PathBuf {
@@ -67,7 +74,9 @@ fn engine_path() -> PathBuf {
         );
         if rc == 0 {
             let chars = (len as usize / 2).saturating_sub(1);
-            let s = OsString::from_wide(&buf[..chars]).to_string_lossy().into_owned();
+            let s = OsString::from_wide(&buf[..chars])
+                .to_string_lossy()
+                .into_owned();
             if !s.is_empty() && PathBuf::from(&s).exists() {
                 return PathBuf::from(s);
             }
@@ -83,7 +92,11 @@ fn log(msg: &str) {
         p.push("inklink");
         let _ = std::fs::create_dir_all(&p);
         p.push("warm.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
             use std::io::Write;
             let _ = writeln!(f, "{msg}");
         }
