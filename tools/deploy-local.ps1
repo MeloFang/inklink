@@ -134,8 +134,11 @@ Set-ItemProperty "HKLM:\SOFTWARE\Classes\Wow6432Node\CLSID\$CLSID\InprocServer32
 $iconPath = Join-Path $PF 'inklink.ico'
 if (Test-Path $iconPath) {
     $profile = '{1B2C3D4E-5F60-4718-9A2B-3C4D5E6F7081}'
-    foreach ($root in @('HKLM:\SOFTWARE\Microsoft\CTF\TIP', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\CTF\TIP')) {
-        $lp = "$root\$CLSID\LanguageProfile\0x00000804\$profile"
+    # 注意：这里**不能**用 $root 当循环变量——它上面存的是仓库根，被覆盖后
+    # 后面的引擎同步、预热器编译会全部静默跳过（2026-12-01 抓到的真 bug：
+    # "改了引擎、部署完还是老行为"多半就是这条）。
+    foreach ($tipKey in @('HKLM:\SOFTWARE\Microsoft\CTF\TIP', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\CTF\TIP')) {
+        $lp = "$tipKey\$CLSID\LanguageProfile\0x00000804\$profile"
         if (Test-Path $lp) {
             Set-ItemProperty $lp -Name 'IconFile'  -Value $iconPath
             Set-ItemProperty $lp -Name 'IconIndex' -Value 0 -Type DWord

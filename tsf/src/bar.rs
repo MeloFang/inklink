@@ -1613,6 +1613,9 @@ enum Glyph {
     Dot { cx: f32, cy: f32, r: f32 },
     /// 逗号：圆头 + 一条往左下收尖的弯尾。`(cx, cy)` 是圆头中心，`k` 是 DPI 缩放。
     Comma { cx: f32, cy: f32, k: f32 },
+    /// 小麦克风（录音格）：空心胶囊话筒 + 下方 u 形托架 + 竖杆 + 底座。
+    /// `(cx, cy)` 是图形中心，`k` 是 DPI 缩放。高度约 13.6 设计像素。
+    Mic { cx: f32, cy: f32, k: f32 },
 }
 
 fn dist(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -1631,6 +1634,23 @@ fn taper(px: f32, py: f32, a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
     dist(px, py, a.0 + dx * t, a.1 + dy * t) - (a.2 + (b.2 - a.2) * t)
 }
 
+/// 圆弧笔画的距离场：圆心 (cx, cy)、半径 r、半线宽 hw，只画 a0..a1（弧度，
+/// 屏幕坐标 y 向下，所以 0..π 是下半圈）。超出弧段时退化成到两个端点的距离。
+fn arc_sdf(px: f32, py: f32, cx: f32, cy: f32, r: f32, hw: f32, a0: f32, a1: f32) -> f32 {
+    let ang = (py - cy).atan2(px - cx);
+    let mut d = ang - a0;
+    while d < 0.0 {
+        d += std::f32::consts::TAU;
+    }
+    if d <= a1 - a0 {
+        (dist(px, py, cx, cy) - r).abs() - hw
+    } else {
+        let pa = (cx + r * a0.cos(), cy + r * a0.sin());
+        let pb = (cx + r * a1.cos(), cy + r * a1.sin());
+        (dist(px, py, pa.0, pa.1) - hw).min(dist(px, py, pb.0, pb.1) - hw)
+    }
+}
+
 /// 有向距离（像素）：< 0 在形状里面。纯函数，可单测。
 fn glyph_sdf(g: Glyph, px: f32, py: f32) -> f32 {
     match g {
@@ -1647,6 +1667,31 @@ fn glyph_sdf(g: Glyph, px: f32, py: f32) -> f32 {
             let b = p(0.8, 3.0, 1.0);
             let c = p(-1.4, 5.4, 0.4);
             head.min(taper(px, py, a, b)).min(taper(px, py, b, c))
+        }
+        Glyph::Mic { cx, cy, k } => {
+            // 96 DPI 下的设计（约 9.2 宽 × 14.6 高，原来是几个实心矩形拼的，
+            // 小尺寸下糊成一块，看着像图表 —— 2026-12-01 用户要求"改成一个小麦克风"）：
+            //   话筒 = 空心胶囊描边（宽 4.8、高 8.6、线宽 0.95）
+            //   托架 = 半径 4.6 的下半圆弧，比话筒宽一圈、最低点低于话筒 3 像素
+            //   竖杆 = 5.6 → 7.2，底座 = y 7.9 上的一条横杠
+            let p = |x: f32, y: f32, r: f32| (cx + x * k, cy + y * k, r * k);
+            let (bx0, by0, _) = p(-2.4, -6.0, 0.0);
+            let (bx1, by1, _) = p(2.4, 2.6, 0.0);
+            let body = round_rect_sdf(px, py, bx0, by0, bx1, by1, 2.4 * k).abs() - 0.95 * k;
+            let (acx, acy, _) = p(0.0, 1.2, 0.0);
+            let bracket = arc_sdf(
+                px,
+                py,
+                acx,
+                acy,
+                4.6 * k,
+                0.9 * k,
+                0.5,
+                std::f32::consts::PI - 0.5,
+            );
+            let stem = taper(px, py, p(0.0, 5.6, 0.8), p(0.0, 7.2, 0.8));
+            let base = taper(px, py, p(-2.6, 7.9, 0.7), p(2.6, 7.9, 0.7));
+            body.min(bracket).min(stem).min(base)
         }
     }
 }
@@ -1859,40 +1904,19 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
     PAINTED_REC.store(rec_on, Ordering::Relaxed);
     let rec_color = if rec_on { 0x002020E0 } else { pal.dim };
     let cell = rects[4];
-    let cx = (cell.left + cell.right) / 2;
-    let cy = (cell.top + cell.bottom) / 2;
-    let bw = scale(3);
-    let bh = scale(5);
-    // 话筒主体
-    let body = RECT {
-        left: cx - bw,
-        top: cy - bh,
-        right: cx + bw,
-        bottom: cy + scale(1),
-    };
-    fill_rect(hdc, &body, rec_color);
-    // 支架：竖杆 + 底座
-    let stem = RECT {
-        left: cx,
-        top: body.bottom,
-        right: cx + scale(1),
-        bottom: body.bottom + scale(3),
-    };
-    fill_rect(hdc, &stem, rec_color);
-    let base = RECT {
-        left: cx - bw,
-        top: stem.bottom,
-        right: cx + bw,
-        bottom: stem.bottom + scale(1),
-    };
-    fill_rect(hdc, &base, rec_color);
+    // 以前是几个实心矩形拼的"话筒"：小尺寸下糊成一块，用户看着像图表（2026-12-01
+    // 反馈"能不能改成一个小麦克风"）。改用和句号逗号同一套 SDF 抗锯齿笔画：
+    // 空心胶囊 + 下半圆托架 + 竖杆 + 底座，一眼能认。
+    let cx = (cell.left + cell.right) as f32 / 2.0;
+    let cy = (cell.top + cell.bottom) as f32 / 2.0;
+    draw_glyphs_aa(hdc, &cell, &[Glyph::Mic { cx, cy, k: dpi_k() }], rec_color);
     if rec_on {
-        // 录音中：右上角一个实心点，光看颜色对色弱用户不够
+        // 录音中：右上角一个实心点（光靠颜色对色弱用户不够），挪到话筒上方不压笔画
         let dot = RECT {
-            left: cell.right - scale(7),
-            top: cell.top + scale(4),
-            right: cell.right - scale(4),
-            bottom: cell.top + scale(7),
+            left: cell.right - scale(8),
+            top: cell.top + scale(3),
+            right: cell.right - scale(5),
+            bottom: cell.top + scale(6),
         };
         fill_rect(hdc, &dot, 0x002020E0);
     }
@@ -4197,6 +4221,7 @@ mod tests {
             Glyph::Ring { cx, cy, r, hw } => (true, cx, cy, r, hw),
             Glyph::Dot { cx, cy, r } => (false, cx, cy, r, 0.0),
             Glyph::Comma { .. } => panic!("上面不该是逗号"),
+            Glyph::Mic { .. } => panic!("上面不该是麦克风"),
         };
         let Glyph::Comma { cx, cy, k } = g[1] else {
             panic!("下面应该是逗号");
@@ -4691,6 +4716,42 @@ mod tests {
         assert!(glyph_sdf(ring, 2.0, 0.0) > 0.0, "圈里的洞");
         assert!(glyph_sdf(ring, 6.0, 0.0) > 0.0, "圈外的空");
         assert!(glyph_sdf(ring, 3.0, 0.0).abs() < 0.001, "内边缘处距离为 0");
+    }
+
+    /// 录音格从"实心矩形拼凑"换成 SDF 麦克风（2026-12-01 用户：能不能改成一个小麦克风）。
+    /// 这里把话筒空腔、托架最低点、竖杆、底座四个特征点钉死：
+    /// 空腔必须在外（否则画成一坨实心块，正是要修的问题），其余必须在墨里。
+    #[test]
+    fn 麦克风的距离场内外分明() {
+        let mic = Glyph::Mic {
+            cx: 0.0,
+            cy: 0.0,
+            k: 1.0,
+        };
+        assert!(glyph_sdf(mic, 0.0, 0.0) > 0.5, "话筒是空心的，中心该在墨外");
+        assert!(glyph_sdf(mic, -2.4, -2.0) < 0.0, "话筒左壁在墨里");
+        assert!(glyph_sdf(mic, 2.4, -2.0) < 0.0, "话筒右壁在墨里");
+        assert!(glyph_sdf(mic, 0.0, 5.8) < 0.0, "托架最低点在墨里");
+        assert!(glyph_sdf(mic, 0.0, 6.4) < 0.0, "竖杆在墨里");
+        assert!(glyph_sdf(mic, 0.0, 7.9) < 0.0, "底座在墨里");
+        assert!(glyph_sdf(mic, 0.0, 30.0) > 0.0, "远处在外面");
+        // 托架只画下半圈：上半圈（y 为负、离圆心 4.6 处）不该有墨
+        assert!(glyph_sdf(mic, 0.0, 1.2 - 4.6) > 0.5, "托架上半圈是空的");
+        // 托架两侧要露在话筒外面（弧从 0.5 rad 起笔，最宽处约 x=±4.04、y=3.4），
+        // 中间还得有空隙——不然又糊成一块
+        assert!(glyph_sdf(mic, 4.04, 3.41) < 0.0, "托架右侧在墨里");
+        assert!(glyph_sdf(mic, 3.5, -3.0) > 0.05, "话筒和托架之间要透气");
+        // DPI 缩放：k=2 时同一相对位置还是要落在笔画上
+        let mic2 = Glyph::Mic {
+            cx: 10.0,
+            cy: 10.0,
+            k: 2.0,
+        };
+        assert!(
+            glyph_sdf(mic2, 10.0 - 5.0, 10.0 - 2.0) < 0.0,
+            "k=2 时按比例放大"
+        );
+        assert!(glyph_sdf(mic2, 10.0, 10.0) > 0.5, "k=2 时中心仍是空的");
     }
 
     #[test]

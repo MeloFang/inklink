@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "inklink-settings"
-version = "2.2.25"
+version = "2.2.26"
 dependencies = [
  "windows-sys",
 ]
