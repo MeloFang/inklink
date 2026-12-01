@@ -94,11 +94,20 @@ if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe
 Copy-Item $settingsExe (Join-Path $files 'inklink-settings.exe') -Force
 
 # 开机预热器（登录时 Run 指向它，它用 CREATE_NO_WINDOW 拉引擎；自身是 GUI 子系统不出窗）
+# 注意：脚本全局是 $ErrorActionPreference = 'Stop'，而 cargo 会把进度写到 stderr，
+# 那样任何一行输出都会被当成终止错误（v2.2.27 的 CI 就是死在这里）。必须临时切回 Continue，
+# 跟自己判断 $LASTEXITCODE —— 下面安装器那段是同样的写法。
 $warmLog = Join-Path $env:TEMP 'inklink-warm-cargo.log'
 $warmExe = Join-Path $root 'warm\target\release\inklink-warm.exe'
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 & cargo build --release --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog
-if (-not (Test-Path $warmExe)) { & cargo build --release --offline --manifest-path (Join-Path $root 'warm\Cargo.toml') *> $warmLog }
-if (-not (Test-Path $warmExe)) { throw "预热器构建失败：$warmExe（日志 $warmLog）" }
+$warmExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($warmExit -ne 0 -or -not (Test-Path $warmExe)) {
+    if (Test-Path $warmLog) { Get-Content $warmLog | Select-Object -Last 10 | ForEach-Object { Write-Host "    $_" } }
+    throw "预热器构建失败（cargo exit $warmExit，日志 $warmLog）"
+}
 Copy-Item $warmExe (Join-Path $files 'inklink-warm.exe') -Force
 
 # 会议页（M5.5）的三件套：设置在 exe 同目录找它们

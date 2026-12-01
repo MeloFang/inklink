@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "inklink-setup"
-version = "2.2.26"
+version = "2.2.27"
 dependencies = [
  "flate2",
  "windows-sys",
