@@ -1152,6 +1152,57 @@ CI 里拿它做冒烟测试；`--uninstall` 删文件 + 清注册表。
 OV 级签名，但硬性前提是"构建能从你自己的仓库可验证"——所以上 CI 是申请签名**之前**必须做完的
 那一步。买 OV 证书 $150–300/年，且 2024 起 EV 也不再即时绕过 SmartScreen，不值得现在花。
 
+#### 冷启动"开机打不出字"：不改引擎，改预热（2026-12-01，🟡 缓解只落了一半）
+
+**现象**（2026-12-01 主人实测）：开机后第一次切到 inklink 打字，候选窗不出来、字打不出来，
+等一阵才自己恢复。不是崩溃，是"卡住"。
+
+**根因**：`rime-server.exe` 每次启动都要过 librime 的 maintenance——把词库和方案编译成 build
+产物。这段期间 `create_session` 建不了会话、管道也没开；而引擎是 **DLL 在第一次按键时按需
+拉起**的（`CreateProcessW` + `CREATE_NO_WINDOW`，见 `tsf\src\ipc.rs`）。所以第一次按键的等待
+时间 = 整个引擎冷启动时间。全新 `rime\user` 实测 **4.4 秒**（P5 记录），本机词库更大时更久，
+感知上就是"这破软件打不出字"。
+
+**三次尝试，最后都回退了**（都在 2026-12-01 上午，同一台机）：
+
+| 提交 | 做法 | 结果 |
+|:---|:---|:---|
+| `5d74086` | `join_maintenance` 扔后台线程 detach，主线程立刻建会话 | ❌ `start_maintenance(True)` 让 librime 进部署态，主线程 `create_session` 直接失败 → `return 3`，日志两次 `create session failed`，比原来更糟 |
+| `8f32f71` | 干脆删掉 maintenance 整段，指望 `RimeInitialize` 用现成产物 | ⚠️ 能起、约 4 秒就绪、管道正常，但绕开的是 librime 的初始化契约，不可长期依赖 |
+| `5f3c3ee` | 回退到原始阻塞式 deploy，只留注释钉住结论 | ✅ 现状（`main` HEAD 当时） |
+
+**结论：这条路不要再试**。librime 要求 deploy 完成后才能建会话，这个契约改不动；"卡"不是
+引擎的 bug，而是"开机时没人提前把它热好"。
+
+**当前缓解（🟡 只落了一半）**：
+
+- ✅ `tools\deploy-local.ps1` 换引擎前会 `Stop-Process` 再起，**部署即预热**（开发机够用）。
+- ⚠️ 登录预热没真正收口：`installer\setup\src\main.rs` 写
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\inklink-engine = "<引擎路径>"`；但
+  `rime-server.exe` 是 **console 子系统**（PE subsystem = 3，已核），照这个配置 Run 直起应该会
+  在桌面上留一个黑框并常驻（**推断，未重启实测**）。`installer\install.ps1` 当初正因为"每次
+  登录都闪一个黑框"把这条**删掉**了——两个安装器现在互相矛盾：**setup 写、install.ps1 删**，
+  谁后跑听谁的。
+
+**候选方案（都没实施，按推荐顺序）**：
+
+| 方案 | 做法 | 代价 / 风险 |
+|:---|:---|:---|
+| A | 引擎改编 `/SUBSYSTEM:WINDOWS` + `/ENTRY:wWinMainCRTStartup`，要控制台时再 `AllocConsole` | 一个编译参数 + 入口点；Run 不闪框，最干净，但要确认 `printf` 日志走文件不受影响 |
+| B | 加个 2 KB 的 `inklink-warm.exe`（GUI 子系统，`CreateProcessW` + `CREATE_NO_WINDOW` 拉引擎）挂 Run | 多一个发布文件，引擎零改动 |
+| C | 计划任务「登录时」启动（本身不显窗口） | 零代码；可能被杀软/组策略禁用，失败静默 |
+| D | DLL 侧预热：输入法 `Activate` 时异步拉起引擎 | 只把等待挪早，冷开机仍可能撞上；还要防重复拉起 |
+
+**验收标准（都还没跑，别当已完成）**：
+
+1. 重启 → 不碰键盘等 30 秒 → 打 `nihao` 直接出候选；桌面无黑框、任务栏无多余窗口。
+2. 任务管理器杀掉 `rime-server` → 立刻打字：首键 ≤ 2 秒出候选，或候选窗明确显示"正在启动"，
+   不允许静默无响应。
+3. `deploy-local.ps1 -NoBump` 后引擎日志有新的一条 `maintenance done` + `session ready`，
+   不出现 `create session failed`。
+
+**不做什么**：不删 `start_maintenance`；不在 `DllMain` 里起线程（ADR-0006）；不自建常驻守护进程。
+
 ### 纠错探针怎么工作（2026 10 27）
 
 放在 **C++ 引擎侧**（`rime server/rime server.cc` 的 `query()`），不是 DLL 侧：一次管道往返就能把
