@@ -79,6 +79,8 @@ foreach ($dll in @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntim
 if (Test-Path "$SRC\en-words.txt") { Install-File "$SRC\en-words.txt" "$ENG\en-words.txt" | Out-Null }
 # 设置窗（P2a/P4b）：浮条 ☰ 的「设置…」按 DLL 同目录找它。漏装的话菜单点了没反应。
 if (Test-Path "$SRC\inklink-settings.exe") { Install-File "$SRC\inklink-settings.exe" "$PF\inklink-settings.exe" | Out-Null }
+# 登录预热器（Run 指向它；自身 GUI 子系统不出窗，内部用 CREATE_NO_WINDOW 拉引擎）
+if (Test-Path "$SRC\inklink-warm.exe") { Install-File "$SRC\inklink-warm.exe" "$PF\inklink-warm.exe" | Out-Null }
 # 随包字体（朱雀仿宋，OFL）：DLL 按 <DLL 目录>\fonts 私有加载
 if (Test-Path "$SRC\fonts") {
     New-Item -ItemType Directory -Force "$PF\fonts" | Out-Null
@@ -164,10 +166,10 @@ foreach ($f in @('uninstall.ps1', 'uninstall.cmd', 'diagnose.ps1', 'diagnose.cmd
     if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
 }
 
-# ── 5. 开机预热（计划任务，不出窗口）──────────────────────────
+# ── 5. 开机预热（预热器 inklink-warm.exe，不出窗口）────────────
 Write-Host ''
 Step 5 '设置开机预热...'
-# 不能写 Run 键：rime-server.exe 是 console 子系统，登录时会被系统开出一个终端窗口并常驻
+# 不能把 Run 键直接指向引擎：rime-server.exe 是 console 子系统，登录时会被系统开出一个终端窗口并常驻
 # （2026-12-01 实测：引擎父进程 explorer，同一秒冒出 conhost + WindowsTerminal）。
 # 计划任务默认不给窗口，同时保住"登录就预热"的好处；老版本写在 Run 里的那条顺手清掉。
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
