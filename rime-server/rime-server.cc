@@ -61,7 +61,6 @@ static T sym(const char* name) {
 
 typedef void (*FnSetup)(RimeTraits*);
 typedef void (*FnInitialize)(RimeTraits*);
-typedef void (*FnDeployerInitialize)(RimeTraits*);
 typedef Bool (*FnStartMaintenance)(Bool);
 typedef void (*FnJoinMaintenanceThread)();
 typedef void (*FnFinalize)();
