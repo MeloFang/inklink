@@ -149,6 +149,9 @@ enum EditAction {
         expect: String,
         text: String,
     },
+    /// 说话上屏（M5.1）：纯插入一段文字，不核对选区、不臂撤回。
+    /// 与 AiApply 的区别：语音没有"原文"，就是往光标处塞字。
+    VoiceInsert(String),
     /// 撤回上一次 AI 写入：删掉插入的那段，必要时把原文写回去。
     ///
     /// 参数是 `(要恢复的原文, 插入的 UTF-16 长度, 写入后光标所在的锚点)`。
@@ -1111,6 +1114,18 @@ impl TextService_Impl {
 
     /// 引擎把结果送回来了：排一次"写回"。
     fn apply_ai(&self, action: u8, expect: &str, text: &str) {
+        // 说话上屏（M5.1）借这条通道：专用 action、空 expect、不走 AI 的
+        // 面板状态机（on_applied 会去翻面板，语音不需要）。
+        if action == ai::ACTION_VOICE_INSERT {
+            if self.is_composing() {
+                log_line("voice: 正在打拼音，先不写（不往组合串中间塞字）");
+                return;
+            }
+            if !self.request_edit_if_idle(EditAction::VoiceInsert(text.to_string())) {
+                log_line("voice: 编辑会话正忙，句子先不写");
+            }
+            return;
+        }
         if self.is_composing() {
             log_line("ai: 正在打拼音，结果先不写（不往组合串中间塞字）");
             ai::on_applied("composing");
@@ -1503,6 +1518,15 @@ impl ITfEditSession_Impl for TextService_Impl {
                 ));
                 // 面板要知道写没写进去：以前"选区变了"只写日志，用户点了确定什么都没发生
                 ai::on_applied(why);
+                Ok(())
+            }
+            EditAction::VoiceInsert(text) => {
+                // 说话上屏：光标处插入，不动选区语义，不臂撤回（语音句子没"原文"可还原）
+                let why = insert_at_selection(&ctx, ec, &text);
+                log_line(&format!(
+                    "voice: 插入 {} 字 -> {why}",
+                    text.encode_utf16().count()
+                ));
                 Ok(())
             }
             EditAction::AiRevert {
@@ -2822,6 +2846,42 @@ fn apply_ai_result(
             }
         }
         ("ok", anchor)
+    }
+}
+
+/// 说话上屏的插入（M5.1）：光标处写入，不核对选区、不臂撤回。
+/// 与 apply_ai_result 的差异：语音没有"原文"，句子上屏后用户自己继续打。
+fn insert_at_selection(ctx: &ITfContext, ec: u32, text: &str) -> &'static str {
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    let mut sel = [TF_SELECTION::default()];
+    let mut fetched = 0u32;
+    // SAFETY: 与 apply_ai_result 同一套 TSF 编辑操作
+    unsafe {
+        if ctx
+            .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
+            .is_err()
+        {
+            return "GetSelection failed";
+        }
+        let Some(range) = sel[0].range.as_ref() else {
+            return "no range";
+        };
+        // 光标处插入：折到锚点末尾再写（选中了东西也不覆盖，语音只做追加）
+        if range.Collapse(ec, TF_ANCHOR_END).is_err() {
+            return "collapse failed";
+        }
+        if range.SetText(ec, 0, &utf16).is_err() {
+            return "SetText failed";
+        }
+        let _ = range.Collapse(ec, TF_ANCHOR_END);
+        let caret = [TF_SELECTION {
+            range: std::mem::ManuallyDrop::new(Some(range.clone())),
+            style: Default::default(),
+        }];
+        if ctx.SetSelection(ec, &caret).is_err() {
+            return "SetSelection failed";
+        }
+        "ok"
     }
 }
 

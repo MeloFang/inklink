@@ -45,6 +45,8 @@ pub const ACTION_REWRITE: u8 = 1;
 pub const ACTION_CONTINUE: u8 = 2;
 /// 只读选区、不发请求（面板打开时用）。
 pub const ACTION_READ: u8 = 0xFE;
+/// 说话上屏（M5.1，bar.rs 借用 AI 的写回通道）：插入文本，无选区核对。
+pub const ACTION_VOICE_INSERT: u8 = 0xF0;
 
 /// 送给模型的最长字数。选中一整章再点翻译，提示词会大到没意义、还慢；
 /// 2000 字足够一段/一屏，也远小于协议里的 `u16` 长度上限。
@@ -380,6 +382,12 @@ pub fn regenerate() {
 /// 面板里的「打开设置」。
 pub fn open_settings() {
     crate::bar::open_settings();
+}
+
+/// 说话上屏（M5.1）：浮条轮询到 final 句时调。走与 AI 结果同一条写回通道
+/// （编辑会话在宿主线程上开，这里只是投递）。
+pub fn voice_insert(text: &str) {
+    apply(ACTION_VOICE_INSERT, "", text);
 }
 
 /// 把结果交给输入服务写回（编辑会话里做）。

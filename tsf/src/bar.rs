@@ -87,6 +87,8 @@ const WATCH_MS: u32 = 600;
 
 /// AI 面板开着时浮条外圈那圈转动彩光的动画定时器。
 const TIMER_GLOW: usize = 2;
+/// 说话上屏的轮询（200ms）：读 voice.out，final 句到就上屏，进程没了就收尾。
+const TIMER_VOICE: usize = 3;
 /// 25 帧/秒：转得顺，又不至于让宿主进程一直忙着画。只在面板开着、浮条可见时跑。
 const GLOW_MS: u32 = 40;
 /// 转一圈多久。
@@ -133,6 +135,10 @@ static PAINTED_PUNCT: AtomicBool = AtomicBool::new(true);
 static PAINTED_DARK: AtomicBool = AtomicBool::new(false);
 /// 上一次画录音格时是不是在录。设置窗或另一个进程起停录音，这条浮条要跟着亮。
 static PAINTED_REC: AtomicBool = AtomicBool::new(false);
+/// 上一次画语音格时进程在不在（同上，跨进程状态靠 voice.out 文件）。
+static PAINTED_VOICE: AtomicBool = AtomicBool::new(false);
+/// 说话上屏的最后一次 final 句（上屏后清空，重画不用重复上屏）。
+static VOICE_LAST_FINAL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 // 96 DPI 下的设计尺寸，实际按 DPI 缩放。
 // 整体节奏照搜狗那条浮条：四格等距，不做逐格色块。
@@ -151,7 +157,9 @@ const W_MODE: i32 = 34;
 const W_PUNCT: i32 = 34;
 /// AI 三格（翻译/改写/续写）：亮暗切换挪进 ☰ 菜单，这里换成 AI 的快捷入口。
 const W_AI: i32 = 38;
-/// 录音格（线下会议）。放在 AI 和 ☰ 之间。
+/// 语音格（M5.1 按住说话上屏）。放在 AI 和录音格之间。
+const W_VOICE: i32 = 34;
+/// 录音格（线下会议）。
 const W_REC: i32 = 30;
 const W_MENU: i32 = 30;
 
@@ -216,7 +224,7 @@ fn scale(v: i32) -> i32 {
 ///
 /// 品牌标和第一格状态之间多留一道竖线（`SEP_W` 宽，两边各 `SEP_GAP`），
 /// 和搜狗浮条一样给"品牌 | 状态"一个视觉分隔。竖线本身不是可点区域。
-fn item_rects() -> [RECT; 6] {
+fn item_rects() -> [RECT; 7] {
     let pad = scale(PAD);
     let gap = scale(GAP);
     let h = scale(ITEM_H);
@@ -226,6 +234,7 @@ fn item_rects() -> [RECT; 6] {
         scale(W_MODE),
         scale(W_PUNCT),
         scale(W_AI),
+        scale(W_VOICE),
         scale(W_REC),
         scale(W_MENU),
     ];
@@ -234,7 +243,7 @@ fn item_rects() -> [RECT; 6] {
         top: 0,
         right: 0,
         bottom: 0,
-    }; 6];
+    }; 7];
     let mut x = pad;
     for (i, w) in widths.iter().enumerate() {
         rects[i] = RECT {
@@ -253,7 +262,7 @@ fn item_rects() -> [RECT; 6] {
 
 /// 浮条本体的大小（不含外圈彩光的边）。
 fn window_size() -> (i32, i32) {
-    let last = item_rects()[5];
+    let last = item_rects()[6];
     let pad = scale(PAD);
     (last.right + pad, last.bottom + pad)
 }
@@ -405,6 +414,215 @@ fn toggle_recording(hwnd: HWND) {
         }
     }
     redraw(hwnd);
+}
+
+// ── 语音：按住说话上屏（M5.1）──────────────────────────────────────
+// 跨进程协议（voice.exe mic --out-file）：
+//   voice.out  : partial|<文字> 滚动 / final|<文字> 定稿句 / gone 优雅退出
+//   voice.pid  : 进程号——kill 不触发对方 Drop（TerminateProcess 的语义），
+//                判活靠 OpenProcess，文件残留不可信。
+
+fn voice_out_file() -> std::path::PathBuf {
+    inklink_local().join("voice.out")
+}
+
+fn voice_pid_file() -> std::path::PathBuf {
+    inklink_local().join("voice.pid")
+}
+
+/// voice.exe 还在吗？PID 文件 + OpenProcess 双保险（gone 只覆盖优雅退出）。
+fn voice_running() -> bool {
+    let pid: u32 = std::fs::read_to_string(voice_pid_file())
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+            fn CloseHandle(h: isize) -> i32;
+        }
+        // SYNCHRONIZE 只查询存在性，不干扰对方
+        let h = OpenProcess(0x0010_0000, 0, pid);
+        if h == 0 {
+            false
+        } else {
+            CloseHandle(h);
+            true
+        }
+    }
+}
+
+/// 读 voice.out 的当前内容，拆成 (partial, final)。
+fn voice_last_line() -> Option<(String, String)> {
+    let txt = std::fs::read_to_string(voice_out_file()).ok()?;
+    let mut partial = String::new();
+    let mut final_t = String::new();
+    for l in txt.lines().rev() {
+        if let Some(x) = l.strip_prefix("final|") {
+            if final_t.is_empty() {
+                final_t = x.to_string();
+            }
+        } else if let Some(x) = l.strip_prefix("partial|") {
+            if partial.is_empty() {
+                partial = x.to_string();
+            }
+        }
+        if !partial.is_empty() && !final_t.is_empty() {
+            break;
+        }
+    }
+    Some((partial, final_t))
+}
+
+/// 点语音格：开麦说话 / 再点收尾上屏。
+///
+/// 与 toggle_recording 同一套铁律：DLL 不跑线程，只 spawn 进程 + 状态文件。
+/// 上屏由 WM_TIMER 轮询 voice.out 驱动（见 TIMER_VOICE）。
+fn toggle_voice(hwnd: HWND) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    if voice_running() {
+        stop_voice();
+        flush_voice_text(hwnd, true);
+        crate::log_line("bar: voice stop");
+    } else {
+        // 清掉上一轮的残留状态文件
+        let _ = std::fs::remove_file(voice_out_file());
+        let _ = std::fs::remove_file(voice_pid_file());
+        let Some(dir) = inklink_local().parent().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let dll = crate::registry::dll_path();
+        let Some(exe_dir) = std::path::Path::new(&dll).parent() else {
+            return;
+        };
+        let exe = exe_dir.join("inklink-voice.exe");
+        if !exe.is_file() {
+            crate::log_line("bar: inklink-voice.exe missing");
+            return;
+        }
+        let out = voice_out_file();
+        let pid_file = voice_pid_file();
+        // spawn 时把"写 PID 文件"的责任交给对方做不到（Rust 的 spawn 不回传 PID 到文件），
+        // 但 Child::id() 我们有——写文件由本侧完成（spawn 返回后立刻写，竞态窗口可忽略）。
+        let spawned = Command::new(&exe)
+            .arg("mic")
+            .arg("--out-file")
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn();
+        match spawned {
+            Ok(c) => {
+                let _ = std::fs::write(&pid_file, c.id().to_string());
+                unsafe { SetTimer(hwnd, TIMER_VOICE, 200, None) };
+                crate::log_line("bar: voice spawned");
+            }
+            Err(e) => crate::log_line(&format!("bar: voice spawn failed: {e}")),
+        }
+    }
+    redraw(hwnd);
+}
+
+fn stop_voice() {
+    let pid: u32 = std::fs::read_to_string(voice_pid_file())
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    if pid != 0 {
+        unsafe {
+            unsafe extern "system" {
+                fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+                fn TerminateProcess(h: isize, code: u32) -> i32;
+                fn CloseHandle(h: isize) -> i32;
+            }
+            // PROCESS_TERMINATE
+            let h = OpenProcess(0x0001, 0, pid);
+            if h != 0 {
+                TerminateProcess(h, 0);
+                CloseHandle(h);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(voice_pid_file());
+}
+
+/// 把 voice.out 里的新内容上屏。`final_mode`：停止时把没断句的 partial 也交出去。
+/// 上屏走 ai::apply 同款通道吗？不——语音是"往光标处写字"，用与 AI 结果一致的
+/// 写回服务指针（ai.rs 的 set_service 挂的 apply thunk），没有 AI 服务时降级为
+/// 直接 SetText 不了就放弃（TSF 写回必须有会话）。
+fn flush_voice_text(hwnd: HWND, final_mode: bool) {
+    let Some((partial, final_t)) = voice_last_line() else {
+        return;
+    };
+    let mut last = VOICE_LAST_FINAL.lock().unwrap_or_else(|p| p.into_inner());
+    let text = if final_mode {
+        // 停止：定稿句 + 尾巴 partial 一起交出去
+        let mut t = final_t.clone();
+        if !partial.is_empty() {
+            if !t.is_empty() {
+                t.push_str(&partial);
+            } else {
+                t = partial;
+            }
+        }
+        t
+    } else {
+        if final_t.is_empty() || final_t == *last {
+            return;
+        }
+        final_t.clone()
+    };
+    if text.is_empty() || text == *last {
+        return;
+    }
+    *last = text.clone();
+    drop(last);
+    // 上屏：与 AI 结果同一条写回通道（编辑会话由宿主线程开，这里只是投递）。
+    // 没有活动输入服务（比如焦点不在可编辑文档）时 voice_insert 自己会记日志。
+    crate::ai::voice_insert(&text);
+}
+
+/// 语音格图标：一排"跳动的音量点"（说话中大、灰色时小）。
+/// Glyph 家族只有 Dot/Ring/Comma/Mic，竖条要新 SDF——音量点用三个不同半径
+/// 的圆点排一排就能表意（中间高），足够识别，不再加新形状。
+fn voice_glyphs(cell: &RECT, on: bool, k: f32) -> [Glyph; 5] {
+    let cx = (cell.left + cell.right) as f32 / 2.0;
+    let cy = (cell.top + cell.bottom) as f32 / 2.0;
+    let (r_big, r_small) = if on { (2.1, 1.3) } else { (1.5, 0.9) };
+    [
+        Glyph::Dot {
+            cx: cx - 4.6 * k,
+            cy: cy + 1.0 * k,
+            r: r_small * k,
+        },
+        Glyph::Dot {
+            cx: cx,
+            cy,
+            r: r_big * k,
+        },
+        Glyph::Dot {
+            cx: cx + 4.6 * k,
+            cy: cy - 0.4 * k,
+            r: r_big * 0.8 * k,
+        },
+        Glyph::Dot {
+            cx: cx - 4.6 * k,
+            cy: cy - 2.4 * k,
+            r: r_small * 0.7 * k,
+        },
+        Glyph::Dot {
+            cx: cx + 4.6 * k,
+            cy: cy + 3.0 * k,
+            r: r_small * 0.7 * k,
+        },
+    ]
 }
 
 /// 重画整条并交给系统合成（分层窗口没有 `WM_PAINT` 那一套，改了状态就直接调这个）。
@@ -1897,16 +2115,24 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
         font,
     );
 
-    // 第五格：录音（线下会议）。离线 = 灰色话筒，录音中 = 红色话筒 + 红点。
-    // 状态靠 `rec.lock`（独占句柄）+ `recording.on` 跨进程共享：浮条在每个宿主进程里
-    // 都有一份，只有磁盘上的标记能让大家看到同一个状态。
+    // 第五格：语音（M5.1 按住说话上屏）。离线 = 灰色小声波；说话中 = 蓝色声波。
+    // 进程状态靠 `voice.out`（跨进程文件，与 recording.on 同套协议）：
+    //   partial|<文字>  滚动中   final|<文字> 定稿句   gone 优雅退出
+    let voice_on = voice_running();
+    PAINTED_VOICE.store(voice_on, Ordering::Relaxed);
+    let cell = rects[4];
+    draw_glyphs_aa(
+        hdc,
+        &cell,
+        &voice_glyphs(&cell, voice_on, dpi_k()),
+        if voice_on { 0x00D2691E } else { pal.dim }, // COLORREF 0x00BBGGRR：橙蓝
+    );
+
+    // 第六格：录音（线下会议）。
     let rec_on = recording_on();
     PAINTED_REC.store(rec_on, Ordering::Relaxed);
     let rec_color = if rec_on { 0x002020E0 } else { pal.dim };
-    let cell = rects[4];
-    // 以前是几个实心矩形拼的"话筒"：小尺寸下糊成一块，用户看着像图表（2026-12-01
-    // 反馈"能不能改成一个小麦克风"）。改用和句号逗号同一套 SDF 抗锯齿笔画：
-    // 空心胶囊 + 下半圆托架 + 竖杆 + 底座，一眼能认。
+    let cell = rects[5];
     let cx = (cell.left + cell.right) as f32 / 2.0;
     let cy = (cell.top + cell.bottom) as f32 / 2.0;
     draw_glyphs_aa(hdc, &cell, &[Glyph::Mic { cx, cy, k: dpi_k() }], rec_color);
@@ -1921,8 +2147,8 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
         fill_rect(hdc, &dot, 0x002020E0);
     }
 
-    // 第六格：菜单。
-    draw_menu_glyph(hdc, &rects[5], pal.text);
+    // 第七格：菜单。
+    draw_menu_glyph(hdc, &rects[6], pal.text);
 
     // 状态字盖住整条（AI 处理中 / 失败）。放在 apply_frame 之前：
     // 圆角外的那几个像素必须保持透明，否则窗口会露出方形底。
@@ -2371,7 +2597,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 match pressed {
                     // 品牌标 / 最右格：等同点 ☰（投递到队列，不在这里直接弹）
-                    0 | 5 => {
+                    0 | 6 => {
                         PostMessageW(hwnd, WM_OPEN_MENU, 0, 0);
                     }
                     1 => toggle_mode(hwnd),
@@ -2384,8 +2610,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             crate::log_line("bar: AI cell ignored (disabled)");
                         }
                     }
+                    // 语音格：说话上屏（M5.1）。开麦/停都点这里。
+                    4 => toggle_voice(hwnd),
                     // 录音格：线下会议用麦克风录，再点一次停
-                    4 => toggle_recording(hwnd),
+                    5 => toggle_recording(hwnd),
                     _ => {}
                 }
             }
@@ -2451,8 +2679,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     || crate::caps_on() != PAINTED_CAPS.load(Ordering::Relaxed)
                     // 录音可能被设置窗或另一个宿主进程起停，浮条要自己跟上
                     || recording_on() != PAINTED_REC.load(Ordering::Relaxed)
+                    || voice_running() != PAINTED_VOICE.load(Ordering::Relaxed)
                 {
                     redraw(hwnd);
+                }
+            }
+            // 说话上屏：轮询 voice.out。final 句到了就上屏；进程没了关表收尾。
+            if wparam == TIMER_VOICE {
+                if !voice_running() {
+                    unsafe { KillTimer(hwnd, TIMER_VOICE) };
+                    flush_voice_text(hwnd, true);
+                    redraw(hwnd);
+                } else {
+                    flush_voice_text(hwnd, false);
                 }
             }
             // 状态字到点了就擦掉（否则会一直盖着浮条）
@@ -4478,7 +4717,7 @@ mod tests {
     #[test]
     fn 窗口尺寸等于最后一格右边加内边距() {
         let (w, h) = window_size();
-        let last = item_rects()[5];
+        let last = item_rects()[6];
         let pad = scale(PAD);
         assert_eq!(w, last.right + pad);
         assert_eq!(h, last.bottom + pad);
@@ -4493,7 +4732,7 @@ mod tests {
             assert_eq!(hit_test(cx, cy), i as i32, "第 {i} 格左上角内侧");
         }
         assert_eq!(hit_test(-5, -5), -1, "负坐标不该命中");
-        let last = rects[5];
+        let last = rects[6];
         assert_eq!(
             hit_test(last.right + 5, last.top + 1),
             -1,

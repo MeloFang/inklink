@@ -178,9 +178,36 @@ impl Drop for WaveIn {
 }
 
 /// mic 主循环：采集 → listen → stdout JSON。stdin 收到任意输入即停（优雅停）。
-pub fn mic_loop(model_dir: &std::path::Path, threads: i32) -> Result<(), String> {
+///
+/// `out_file`：跨进程状态文件（DLL 轮询用，与 recording.on/asr.status 同一套协议）。
+/// 格式（单行覆盖 + 结束标记，DLL 逐行 parse 最简单）：
+///   `partial|<当前滚动文本>`   ← 每次变化覆盖
+///   `final|<定稿句子>`         ← 追加不覆盖（每句一行）
+///   `gone`                     ← 仅"优雅退出"时写；**kill（TerminateProcess）不触发
+///                                Drop**（2026-12-02 实测），DLL 侧判定存活要靠 PID 文件，
+///                                gone 只是锦上添花的正常路径标记
+pub fn mic_loop(
+    model_dir: &std::path::Path,
+    threads: i32,
+    out_file: Option<&std::path::Path>,
+) -> Result<(), String> {
     let eng = StreamEngine::new(model_dir, threads)?;
     let mut wave = WaveIn::open()?;
+    // 结束时写 gone（仅优雅退出：kill 不跑 Drop，见上注释——DLL 判活用 PID）
+    struct Gone(Option<std::path::PathBuf>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            if let Some(p) = &self.0 {
+                let _ = std::fs::write(p, "gone");
+            }
+        }
+    }
+    let _gone = Gone(out_file.map(|p| p.to_path_buf()));
+    let mut write_out = |text: &str| {
+        if let Some(p) = out_file {
+            let _ = std::fs::write(p, text);
+        }
+    };
 
     let mut stdout = std::io::stdout();
     let mut stdin = std::io::stdin();
@@ -232,10 +259,12 @@ pub fn mic_loop(model_dir: &std::path::Path, threads: i32) -> Result<(), String>
             last_partial = p.clone();
             let _ = writeln!(stdout, "{{\"partial\":{}}}", crate::jstr(&p));
             let _ = stdout.flush();
+            write_out(&format!("partial|{p}"));
         }
         if eng.endpoint_reached() {
             if !p.is_empty() {
                 let _ = writeln!(stdout, "{{\"final\":{}}}", crate::jstr(&p));
+                write_out(&format!("final|{p}"));
             }
             eng.finish_sentence();
             last_partial.clear();

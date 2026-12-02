@@ -116,6 +116,7 @@ fn main() {
                     std::path::PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
                 });
             let mut threads = 2i32;
+            let mut out_file: Option<PathBuf> = None;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -127,10 +128,15 @@ fn main() {
                         threads = args[i + 1].parse().unwrap_or(2);
                         i += 2;
                     }
+                    // 跨进程状态文件：DLL 浮条轮询 partial|/final|/gone（bar.rs）
+                    "--out-file" if i + 1 < args.len() => {
+                        out_file = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
                     _ => i += 1,
                 }
             }
-            if let Err(e) = mic::mic_loop(&model_dir, threads) {
+            if let Err(e) = mic::mic_loop(&model_dir, threads, out_file.as_deref()) {
                 eprintln!("voice: {e}");
                 std::process::exit(3);
             }
