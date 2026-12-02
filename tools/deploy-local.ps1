@@ -113,6 +113,33 @@ foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1') {
     if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
 }
 
+# 语音转写（M5.2）：inklink-voice.exe + sherpa-onnx 两件套 + 模型目录（models\sensevoice）
+$voiceExe = Join-Path $root 'voice\target\release\inklink-voice.exe'
+if (Test-Path $voiceExe) {
+    Copy-Item $voiceExe (Join-Path $PF 'inklink-voice.exe') -Force
+    $shSrc = Join-Path $root 'voice\target\release'
+    foreach ($d in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
+        $src = Join-Path $shSrc $d
+        if (Test-Path $src) { Copy-Item $src (Join-Path $PF $d) -Force }
+    }
+    # 模型目录：从开发机模型库拷 sensevoice 三件套 + 标点（有则拷）
+    $mdlSrc = 'C:\dsh\work\models\sherpa\sensevoice'
+    $mdlDst = Join-Path $PF 'models\sensevoice'
+    if (Test-Path $mdlSrc) {
+        New-Item -ItemType Directory -Force $mdlDst | Out-Null
+        foreach ($f in 'model.int8.onnx', 'tokens.txt', 'silero_vad.onnx') {
+            $s2 = Join-Path $mdlSrc $f
+            if (Test-Path $s2) { Copy-Item $s2 (Join-Path $mdlDst $f) -Force }
+        }
+        $punctSrc = 'C:\dsh\work\models\sherpa\punctuation'
+        if (Test-Path $punctSrc) {
+            New-Item -ItemType Directory -Force (Join-Path $PF 'models\punctuation') | Out-Null
+            Copy-Item "$punctSrc\*" (Join-Path $PF 'models\punctuation\') -Force
+        }
+        Write-Host '  voice.exe + sherpa DLL + 模型已部署' -ForegroundColor Green
+    }
+}
+
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (Test-Path $settingsExe) {
     $dstSet = Join-Path $PF 'inklink-settings.exe'

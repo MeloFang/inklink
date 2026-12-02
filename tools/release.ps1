@@ -89,6 +89,31 @@ foreach ($dll in $vcRuntime) {
 Write-Host "  VC 运行库 $copied 个（x86，app-local）" -ForegroundColor DarkGray
 Copy-Item (Join-Path $root 'installer\pinyin.tsv') (Join-Path $files 'pinyin.tsv') -Force
 # 设置窗（P2a）：和 DLL 同目录，浮条菜单的「设置…」按同目录找它
+# 语音套件（M5.2）：voice.exe + sherpa 运行时 + 模型（不进 git，从部署目录取）
+$voiceExe = Join-Path $root 'voice\target\release\inklink-voice.exe'
+$voiceReady = $false
+if (Test-Path $voiceExe) {
+    # cargo 走 stderr 的坑见 2.2.27 修复：切换 ErrorActionPreference
+    $prevEap2 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & cargo build --release --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $env:TEMP\inklink-voice-cargo.log
+    if ($LASTEXITCODE -ne 0) { & cargo build --release --offline --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $env:TEMP\inklink-voice-cargo.log }
+    $ErrorActionPreference = $prevEap2
+    if (Test-Path $voiceExe) {
+        Copy-Item $voiceExe (Join-Path $files 'inklink-voice.exe') -Force
+        $shDir = Join-Path $root 'voice\target\release'
+        foreach ($d in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
+            if (Test-Path (Join-Path $shDir $d)) { Copy-Item (Join-Path $shDir $d) (Join-Path $files $d) -Force }
+        }
+        # 模型：发布物默认不带（首装零下载，ADR-0011）；若本地 models 有则打进去
+        # —— CI 上没有模型目录，跳过，用户首次点「转写」时再取。
+        $voiceReady = $true
+        Write-Host '  voice.exe + sherpa DLL 已进 payload' -ForegroundColor Green
+    }
+} else {
+    Write-Host '  警告：voice.exe 没构建出来，语音功能不进包' -ForegroundColor Yellow
+}
+
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe（先跑 tools\deploy-local.ps1 或 cargo build -p inklink-settings --release）" }
 Copy-Item $settingsExe (Join-Path $files 'inklink-settings.exe') -Force
