@@ -14,6 +14,7 @@
 //!   -- 统计: 音频 30.0 分钟 / 转写 62s / RTF 0.034 / 217 段
 //! --json 输出与 tools/probe-asr-sherpa.py 同构（compare-asr.py 可直接吃）。
 
+mod archive;
 mod audio;
 mod engine;
 mod ffi;
@@ -21,7 +22,7 @@ mod mic;
 mod stream;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -136,15 +137,18 @@ fn main() {
         }
         Some("transcribe") => {
             if args.len() < 2 {
-                eprintln!(
-                    "用法: inklink-voice transcribe <wav> [--model-dir DIR] [--threads N] [--json]"
-                );
+                eprintln!("用法: inklink-voice transcribe <wav> [--model-dir DIR] [--threads N] [--json] [--archive] [--status FILE] [--notes DIR] [--title S] [--client S]");
                 std::process::exit(2);
             }
             let wav = args[1].clone();
             let mut model_dir = default_model_dir();
             let mut threads = 4i32;
             let mut json = false;
+            let mut do_archive = false;
+            let mut status: Option<PathBuf> = None;
+            let mut notes = String::new();
+            let mut title = String::new();
+            let mut client = String::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -160,12 +164,47 @@ fn main() {
                         json = true;
                         i += 1;
                     }
+                    "--archive" => {
+                        do_archive = true;
+                        i += 1;
+                    }
+                    "--status" if i + 1 < args.len() => {
+                        status = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    "--notes" if i + 1 < args.len() => {
+                        notes = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--title" if i + 1 < args.len() => {
+                        title = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--client" if i + 1 < args.len() => {
+                        client = args[i + 1].clone();
+                        i += 2;
+                    }
                     _ => i += 1,
                 }
             }
-            if let Err(e) = run_transcribe(&wav, &model_dir, threads, json) {
-                eprintln!("voice: {e}");
-                std::process::exit(3);
+            // 阶段状态：设置窗轮询的协议（tools/asr-sensevoice.py 同款）
+            STATUS_FILE.with(|c| *c.borrow_mut() = status.clone());
+            archive::stage(status.as_deref(), "加载模型");
+            match run_transcribe(&wav, &model_dir, threads, json) {
+                Ok(()) => {
+                    if do_archive {
+                        if let Err(e) = finish_archive(&wav, &title, &client, &notes, &status) {
+                            archive::stage_fail(status.as_deref(), &e);
+                            eprintln!("voice: {e}");
+                            std::process::exit(3);
+                        }
+                    }
+                }
+                Err(e) => {
+                    archive::stage_fail(status.as_deref(), &e);
+                    eprintln!("voice: {e}");
+                    std::process::exit(3);
+                }
             }
         }
         _ => {
@@ -209,6 +248,9 @@ fn run_transcribe(
     threads: i32,
     json: bool,
 ) -> Result<(), String> {
+    // 段落数据存在 TRANScribed 里供 finish_archive 二次消费（见下）。
+    // 不优雅但零重构：run 打印 + 存全局，archive 只在 --archive 时再读。
+    LAST_SEGS.with(|c| c.borrow_mut().clear());
     let t0 = Instant::now();
     let (samples, _sr, dur) = audio::read_wav_mono16k(wav)?;
     let t_read = t0.elapsed();
@@ -217,9 +259,15 @@ fn run_transcribe(
     let eng = engine::Engine::new(model_dir, threads)?;
     let t_load = t1.elapsed();
 
+    archive::stage(
+        status_arg().as_deref(),
+        &format!("推理中（{:.0} 秒音频）", dur),
+    );
     let t2 = Instant::now();
     let segs = eng.transcribe(&samples)?;
     let t_decode = t2.elapsed();
+    LAST_SEGS.with(|c| *c.borrow_mut() = segs.clone());
+    LAST_DUR.with(|c| *c.borrow_mut() = dur);
 
     let chars: usize = segs.iter().map(|s| s.text.chars().count()).sum();
     let rtf = t_decode.as_secs_f64() / dur;
@@ -358,4 +406,38 @@ fn selftest_rec(wav: &str) -> Result<String, String> {
         .map(|s| s.text.clone())
         .collect::<Vec<_>>()
         .join("|"))
+}
+
+// ── transcribe 的归档辅助 ─────────────────────────────────────────────
+
+thread_local! {
+    /// run_transcribe 的段落结果暂存；finish_archive 只在 --archive 时消费。
+    static LAST_SEGS: std::cell::RefCell<Vec<engine::Segment>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static LAST_DUR: std::cell::RefCell<f64> = const { std::cell::RefCell::new(0.0) };
+    static STATUS_FILE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn status_arg() -> Option<std::path::PathBuf> {
+    STATUS_FILE.with(|c| c.borrow().clone())
+}
+fn status_deref() -> Option<std::path::PathBuf> {
+    status_arg()
+}
+
+/// 归档收尾：写 md + 状态文件终态（完成|真实落点）。
+fn finish_archive(
+    wav: &str,
+    title: &str,
+    client: &str,
+    notes: &str,
+    status: &Option<PathBuf>,
+) -> Result<(), String> {
+    let segs = LAST_SEGS.with(|c| c.borrow().clone());
+    let dur = LAST_DUR.with(|c| *c.borrow());
+    let target = archive::archive(Path::new(wav), title, client, notes, dur, &segs)?;
+    archive::stage(status.as_deref(), &format!("完成|{}", target.display()));
+    println!("归档：{}", target.display());
+    Ok(())
 }

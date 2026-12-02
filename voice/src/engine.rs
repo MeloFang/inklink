@@ -15,6 +15,7 @@ pub struct Engine {
     punct: Option<ffi::Handle>,
 }
 
+#[derive(Clone)]
 pub struct Segment {
     pub start: f64,
     pub end: f64,
