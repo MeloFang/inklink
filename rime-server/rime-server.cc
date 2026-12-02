@@ -251,22 +251,31 @@ static void save_user() {
 
 /// 剪枝：串数超过上限时，丢掉"最高次数只有 1"的那些串（用过一次就再没选过的）。
 /// 都在 1 次以上的话就丢串本身最小的，保证文件不会无限长。
-static void prune_user() {
+/// 把码数压回 USER_MAX_CODES。
+///
+/// `keep` 是刚学的码——**绝不能剪**。2026-12-02 的崩溃根因就在这里：
+/// 字典长期卡在上限（4000 码 / 6249 词），每学一个新词都会进 prune，
+/// 而新词的计数是 1、恰好是最"弱"的，老逻辑直接把它删了；调用方 `learn()`
+/// 手里还攥着 `UserWord& w`（指向被删节点），紧接着 `logf(... w.apps[app])`
+/// 里 `operator[]` 往已释放内存插节点 → 堆写坏 → 下一次 map 插入在
+/// `_InsertNode` 里 access violation（WER 偏移 0xd54d，两次相同）。
+/// 顺带修一个体验 bug：以前用户刚选的词会被立刻剪掉，等于白学。
+static void prune_user(const std::string& keep) {
     while (g_user.size() > USER_MAX_CODES) {
-        bool dropped = false;
-        for (auto it = g_user.begin(); it != g_user.end();) {
+        auto victim = g_user.end();
+        int weakest = -1;
+        for (auto it = g_user.begin(); it != g_user.end(); ++it) {
+            if (it->first == keep) continue;  // 刚学的码不动
             int best = 0;
-            // 注意：windows.h 有 max 宏，`std::max(` 会被宏展开成语法错误，
-            // 三元写最稳（本文件其它地方用 `std::min<size_t>(...)`，带模板参数所以没事）。
+            // windows.h 有 max 宏，三元写最稳
             for (const auto& t : it->second) best = best > t.second.total ? best : t.second.total;
-            if (best <= 1) {
-                it = g_user.erase(it);
-                dropped = true;
-                break;
+            if (weakest < 0 || best < weakest) {
+                weakest = best;
+                victim = it;
             }
-            ++it;
         }
-        if (!dropped) g_user.erase(g_user.begin());
+        if (victim == g_user.end()) break;  // 只剩 keep 自己：没法再剪
+        g_user.erase(victim);
         g_user_dirty = true;
     }
 }
@@ -675,9 +684,12 @@ static void learn(const std::string& raw_code, const std::string& word, const st
     w.total++;
     w.apps[app]++;
     g_user_dirty = true;
-    prune_user();
+    // 计数先落到栈上：prune 之后 w 可能已悬空，绝不能再读它（崩溃根因，见 prune_user 注释）
+    const int total = w.total;
+    const int this_app = w.apps[app];
+    prune_user(key);
     logf("learn key=%s word=%s app=%s count=%d (this app %d)", key.c_str(), word.c_str(),
-         app.empty() ? "-" : app.c_str(), w.total, w.apps[app]);
+         app.empty() ? "-" : app.c_str(), total, this_app);
     save_user();
 }
 
@@ -1068,19 +1080,21 @@ static void load_pairs() {
 }
 
 /// 超了上限就丢一个最弱的"前词"（按它所有后词的次数和算）。
-static void prune_pairs() {
+static void prune_pairs(const std::string& keep) {
     while (g_pairs.size() > PAIR_MAX_PREV) {
-        auto weakest = g_pairs.begin();
-        long long weakest_score = -1;
+        auto victim = g_pairs.end();
+        int weakest = -1;
         for (auto it = g_pairs.begin(); it != g_pairs.end(); ++it) {
-            long long score = 0;
-            for (const auto& kv : it->second) score += kv.second;
-            if (weakest_score < 0 || score < weakest_score) {
-                weakest_score = score;
-                weakest = it;
+            if (it->first == keep) continue;  // 刚记的前词不剪
+            int best = 0;
+            for (const auto& t : it->second) best = best > t.second ? best : t.second;
+            if (weakest < 0 || best < weakest) {
+                weakest = best;
+                victim = it;
             }
         }
-        g_pairs.erase(weakest);
+        if (victim == g_pairs.end()) break;
+        g_pairs.erase(victim);
         g_pairs_dirty = true;
     }
 }
@@ -1093,9 +1107,11 @@ static void learn_pair(const std::string& prev, const std::string& cur) {
     if (c >= PAIR_COUNT_CAP) return;
     c++;
     g_pairs_dirty = true;
-    prune_pairs();
+    // 同 learn()：prune_pairs 可能删掉 c 所在的节点，先取局部量
+    const int count = c;
+    prune_pairs(prev);
     save_pairs();
-    logf("pair %s -> %s (%d)", prev.c_str(), cur.c_str(), c);
+    logf("pair %s -> %s (%d)", prev.c_str(), cur.c_str(), count);
 }
 
 /// 上屏 `word` 之后能接什么（最多 3 个）。
