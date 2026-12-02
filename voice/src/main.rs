@@ -17,6 +17,7 @@
 mod audio;
 mod engine;
 mod ffi;
+mod mic;
 mod stream;
 
 use std::io::Write;
@@ -100,6 +101,35 @@ fn main() {
                 }
             }
             if let Err(e) = stream::listen_loop(&model_dir, threads) {
+                eprintln!("voice: {e}");
+                std::process::exit(3);
+            }
+        }
+        Some("mic") => {
+            // M5.1「按住说话上屏」的采集端：本进程开麦，stdout 出 partial/final。
+            // 停止 = 调用方 kill 本进程（音频无持久状态，强杀无害）。
+            let mut model_dir = default_model_dir()
+                .parent()
+                .map(|p| p.join("streaming-zh-14m"))
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
+                });
+            let mut threads = 2i32;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--model-dir" if i + 1 < args.len() => {
+                        model_dir = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--threads" if i + 1 < args.len() => {
+                        threads = args[i + 1].parse().unwrap_or(2);
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if let Err(e) = mic::mic_loop(&model_dir, threads) {
                 eprintln!("voice: {e}");
                 std::process::exit(3);
             }

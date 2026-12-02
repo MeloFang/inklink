@@ -11,6 +11,15 @@ path = "src/main.rs"
 # wav 解析自己写（PCM 16-bit 就够），重采样自己写（多相滤波）。
 # 这是铁律：语音栈不进任何重依赖，DLL 缺了就明确报错，拼音输入不受影响。
 
+[dependencies]
+# 只为 winmm（waveIn 麦克风采集）与同步原语：mic 模式用。
+# 采集放本进程（独立进程随便起线程，铁律只约束 TSF DLL）。
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_SystemServices",
+] }
+
 [profile.release]
 opt-level = 3
 lto = true
