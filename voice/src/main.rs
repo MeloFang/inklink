@@ -1,0 +1,302 @@
+//! inklink-voice.exe —— 本地语音转写（ADR-0011）。
+//!
+//! 定位：**重活在独立进程**（铁律一）。TSF DLL/设置窗/浮条按需拉起本 exe，
+//! 通过 stdout（子进程）或命名管道拿结果。本进程挂掉时拼音输入完全不受影响。
+//!
+//! 用法：
+//!   inklink-voice.exe transcribe <wav> [--model-dir D:\models\sherpa\sensevoice]
+//!                                [--threads N] [--json]
+//!   inklink-voice.exe --version
+//!
+//! transcribe 输出（人类可读）：
+//!   [00:00.00] 第一句……
+//!   [00:12.34] 第二句……
+//!   -- 统计: 音频 30.0 分钟 / 转写 62s / RTF 0.034 / 217 段
+//! --json 输出与 tools/probe-asr-sherpa.py 同构（compare-asr.py 可直接吃）。
+
+mod audio;
+mod engine;
+mod ffi;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn fmt_ts(sec: f64) -> String {
+    let m = (sec / 60.0) as u64;
+    let s = sec - m as f64 * 60.0;
+    format!("{m:02}:{s:05.2}")
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        Some("--version") => {
+            println!("inklink-voice {VERSION}");
+        }
+        Some("--selftest-vad") => {
+            // 分步自检：VAD 切段（不碰识别器）——定位崩溃用
+            if args.len() < 2 {
+                std::process::exit(2);
+            }
+            let wav = args[1].clone();
+            match selftest_vad(&wav) {
+                Ok(n) => println!("vad ok: {n} 段"),
+                Err(e) => {
+                    eprintln!("voice: {e}");
+                    std::process::exit(3);
+                }
+            }
+        }
+        Some("--selftest-rec") => {
+            // 分步自检：建识别器（不碰 VAD）+ 识别前 3 秒——定位崩溃用
+            if args.len() < 2 {
+                std::process::exit(2);
+            }
+            let wav = args[1].clone();
+            match selftest_rec(&wav) {
+                Ok(t) => println!("rec ok: {t}"),
+                Err(e) => {
+                    eprintln!("voice: {e}");
+                    std::process::exit(3);
+                }
+            }
+        }
+        Some("--selftest-new") => {
+            // 只 Engine::new，不转写。区分"构造崩"还是"解码崩"
+            let d = default_model_dir();
+            match engine::Engine::new(&d, 1) {
+                Ok(_) => println!("new ok"),
+                Err(e) => {
+                    eprintln!("voice: {e}");
+                    std::process::exit(3);
+                }
+            }
+        }
+        Some("transcribe") => {
+            if args.len() < 2 {
+                eprintln!(
+                    "用法: inklink-voice transcribe <wav> [--model-dir DIR] [--threads N] [--json]"
+                );
+                std::process::exit(2);
+            }
+            let wav = args[1].clone();
+            let mut model_dir = default_model_dir();
+            let mut threads = 4i32;
+            let mut json = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--model-dir" if i + 1 < args.len() => {
+                        model_dir = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--threads" if i + 1 < args.len() => {
+                        threads = args[i + 1].parse().unwrap_or(4);
+                        i += 2;
+                    }
+                    "--json" => {
+                        json = true;
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if let Err(e) = run_transcribe(&wav, &model_dir, threads, json) {
+                eprintln!("voice: {e}");
+                std::process::exit(3);
+            }
+        }
+        _ => {
+            eprintln!("用法: inklink-voice transcribe <wav> | --version");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// 模型目录解析顺序（ADR-0011）：
+/// 1. %LOCALAPPDATA%\inklink\models\sensevoice —— 用户机器的标准位置
+/// 2. exe 同目录的 models\ —— 绿色版/便携布局
+/// 3. C:\dsh\work\models\sherpa\sensevoice —— 开发机（打样期）
+fn default_model_dir() -> PathBuf {
+    let std = std::env::var_os("LOCALAPPDATA").map(|la| {
+        let mut p = PathBuf::from(la);
+        p.push("inklink");
+        p.push("models");
+        p.push("sensevoice");
+        p
+    });
+    if let Some(p) = std {
+        if p.join("model.int8.onnx").exists() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let beside = exe.parent().map(|d| d.join("models"));
+        if let Some(b) = beside {
+            if b.join("model.int8.onnx").exists() {
+                return b;
+            }
+        }
+    }
+    PathBuf::from(r"C:\dsh\work\models\sherpa\sensevoice")
+}
+
+fn run_transcribe(
+    wav: &str,
+    model_dir: &std::path::Path,
+    threads: i32,
+    json: bool,
+) -> Result<(), String> {
+    let t0 = Instant::now();
+    let (samples, _sr, dur) = audio::read_wav_mono16k(wav)?;
+    let t_read = t0.elapsed();
+
+    let t1 = Instant::now();
+    let eng = engine::Engine::new(model_dir, threads)?;
+    let t_load = t1.elapsed();
+
+    let t2 = Instant::now();
+    let segs = eng.transcribe(&samples)?;
+    let t_decode = t2.elapsed();
+
+    let chars: usize = segs.iter().map(|s| s.text.chars().count()).sum();
+    let rtf = t_decode.as_secs_f64() / dur;
+
+    let mut out = std::io::stdout();
+    if json {
+        writeln!(out, "{{").map_err(|e| e.to_string())?;
+        writeln!(out, "  \"wav\": {},", jstr(wav)).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"audio_sec\": {:.1},", dur).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"read_sec\": {:.2},", t_read.as_secs_f64()).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"model_load_sec\": {:.2},", t_load.as_secs_f64())
+            .map_err(|e| e.to_string())?;
+        writeln!(out, "  \"decode_sec\": {:.1},", t_decode.as_secs_f64())
+            .map_err(|e| e.to_string())?;
+        writeln!(out, "  \"rtf\": {:.3},", rtf).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"segments\": {},", segs.len()).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"chars\": {},", chars).map_err(|e| e.to_string())?;
+        writeln!(out, "  \"lines\": [").map_err(|e| e.to_string())?;
+        for (i, s) in segs.iter().enumerate() {
+            writeln!(
+                out,
+                "    {{\"start\": {:.2}, \"end\": {:.2}, \"text\": {}}}",
+                s.start,
+                s.end,
+                jstr(&s.text)
+            )
+            .map_err(|e| e.to_string())?;
+            if i + 1 < segs.len() {
+                writeln!(out, ",").map_err(|e| e.to_string())?;
+            }
+        }
+        writeln!(out, "  ]").map_err(|e| e.to_string())?;
+        writeln!(out, "}}").map_err(|e| e.to_string())?;
+    } else {
+        for s in &segs {
+            writeln!(out, "[{}] {}", fmt_ts(s.start), s.text).map_err(|e| e.to_string())?;
+        }
+        writeln!(
+            out,
+            "-- 统计: 音频 {:.1} 分钟 / 读文件 {:.1}s / 模型加载 {:.1}s / 转写 {:.1}s / RTF {:.3} / {} 段 / {} 字",
+            dur / 60.0,
+            t_read.as_secs_f64(),
+            t_load.as_secs_f64(),
+            t_decode.as_secs_f64(),
+            rtf,
+            segs.len(),
+            chars
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn jstr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 只走 VAD 切段，不建识别器。崩溃定位分步用。
+fn selftest_vad(wav: &str) -> Result<usize, String> {
+    let (samples, _, _) = audio::read_wav_mono16k(wav)?;
+    let api = ffi::Api::load()?;
+    let d = default_model_dir();
+    let m = d.join("silero_vad.onnx");
+    let cm = std::ffi::CString::new(m.to_string_lossy().into_owned()).map_err(|_| "nul")?;
+    let svc = ffi::SileroVadModelConfig {
+        model: cm.as_ptr(),
+        threshold: 0.5,
+        min_silence_duration: 0.8,
+        min_speech_duration: 0.25,
+        window_size: 512,
+        max_speech_duration: 20.0,
+    };
+    let vcfg = ffi::VadModelConfig {
+        silero_vad: svc,
+        sample_rate: 16000,
+        num_threads: 1,
+        provider: std::ptr::null(),
+        debug: 0,
+        ten_vad: ffi::TenVadModelConfig::default(),
+    };
+    let vad = unsafe { (api.vad_create)(&vcfg, 60.0) };
+    if vad.is_null() {
+        return Err("vad null".into());
+    }
+    let mut segs = 0usize;
+    unsafe {
+        for chunk in samples.chunks(512) {
+            (api.vad_accept)(vad, chunk.as_ptr(), chunk.len() as i32);
+            while (api.vad_empty)(vad) == 0 {
+                let seg = (api.vad_front)(vad);
+                if !seg.is_null() {
+                    segs += 1;
+                    let n = (*seg).n as usize;
+                    std::hint::black_box(std::slice::from_raw_parts((*seg).samples, n));
+                    (api.destroy_speech_segment)(seg);
+                }
+                (api.vad_pop)(vad);
+            }
+        }
+        (api.vad_flush)(vad);
+        while (api.vad_empty)(vad) == 0 {
+            let seg = (api.vad_front)(vad);
+            if !seg.is_null() {
+                segs += 1;
+                (api.destroy_speech_segment)(seg);
+            }
+            (api.vad_pop)(vad);
+        }
+        (api.destroy_vad)(vad);
+    }
+    Ok(segs)
+}
+
+/// 只建识别器并识别前 3 秒。
+fn selftest_rec(wav: &str) -> Result<String, String> {
+    let (samples, _, _) = audio::read_wav_mono16k(wav)?;
+    let d = default_model_dir();
+    let eng = engine::Engine::new(&d, 1)?;
+    let head = &samples[..samples.len().min(16000 * 3)];
+    let segs = eng.transcribe(head)?;
+    Ok(segs
+        .iter()
+        .map(|s| s.text.clone())
+        .collect::<Vec<_>>()
+        .join("|"))
+}
