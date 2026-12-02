@@ -282,6 +282,80 @@ const _: () = assert!(std::mem::size_of::<SileroVadModelConfig>() == 32); // 8+4
 const _: () = assert!(std::mem::size_of::<TenVadModelConfig>() == 32);
 const _: () = assert!(std::mem::size_of::<SpeechSegment>() == 24); // 8 + 8 + 4(→pad)
 
+// ═══ 在线（流式）识别：M5.1「按住说话 → 上屏」的内核 ════════════════════
+// 布局对照 c-api.h 逐字段核过（2026-12-02）。占位子结构与离线版同样的教训：
+// 字段数必须如实，详见文件头注释。
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct OnlineTransducerModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub joiner: *const c_char,
+}
+
+pod_struct!(OnlineParaformerModelConfig {
+    enc: *const c_char,
+    dec: *const c_char,
+});
+
+pod_struct!(OnlineSinglePathModelConfig { model: *const c_char });
+
+/// OnlineModelConfig（头文件顺序：transducer/paraformer/zipformer2_ctc/tokens/…）。
+#[repr(C)]
+pub struct OnlineModelConfig {
+    pub transducer: OnlineTransducerModelConfig,     // 3 ptr
+    pub paraformer: OnlineParaformerModelConfig,     // 2 ptr
+    pub zipformer2_ctc: OnlineSinglePathModelConfig, // 1 ptr
+    pub tokens: *const c_char,
+    pub num_threads: i32,
+    pub provider: *const c_char,
+    pub debug: i32,
+    pub model_type: *const c_char,
+    pub modeling_unit: *const c_char,
+    pub bpe_vocab: *const c_char,
+    pub tokens_buf: *const c_char,
+    pub tokens_buf_size: i32,
+    pub nemo_ctc: OnlineSinglePathModelConfig,  // 1 ptr
+    pub t_one_ctc: OnlineSinglePathModelConfig, // 1 ptr
+}
+
+/// OnlineCtcFstDecoderConfig：1 指针 + 1 int。graph=NULL 时 beam 必须 0
+/// （离线版同款雷，C 端不判空）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct OnlineCtcFstDecoderConfig {
+    pub graph: *const c_char,
+    pub beam: i32,
+}
+
+#[repr(C)]
+pub struct OnlineRecognizerConfig {
+    pub feat_config: FeatureConfig,
+    pub model_config: OnlineModelConfig,
+    pub decoding_method: *const c_char,
+    pub max_active_paths: i32,
+    pub enable_endpoint: i32,
+    pub rule1_min_trailing_silence: c_float,
+    pub rule2_min_trailing_silence: c_float,
+    pub rule3_min_utterance_length: c_float,
+    pub hotwords_file: *const c_char,
+    pub hotwords_score: c_float,
+    pub ctc_fst_decoder_config: OnlineCtcFstDecoderConfig,
+    pub rule_fsts: *const c_char,
+    pub rule_fars: *const c_char,
+    pub blank_penalty: c_float,
+    pub hotwords_buf: *const c_char,
+    pub hotwords_buf_size: i32,
+    pub hr: HomophoneReplacerConfig,
+}
+
+// 编译期断言（同离线版：头文件升级加字段时这里编不过）
+const _: () = assert!(std::mem::size_of::<OnlineTransducerModelConfig>() == 24);
+const _: () = assert!(std::mem::size_of::<OnlineParaformerModelConfig>() == 16);
+const _: () = assert!(std::mem::size_of::<OnlineCtcFstDecoderConfig>() == 16);
+const _: () = assert!(std::mem::size_of::<OnlineModelConfig>() == 136); // 6ptr+2i32+1ptr+2i32+2ptr… 尾对齐
+
 // ── 函数表 ────────────────────────────────────────────────────────────
 
 type FnCreateOfflineRecognizer = unsafe extern "C" fn(*const OfflineRecognizerConfig) -> Handle;
@@ -304,6 +378,19 @@ type FnDestroySpeechSegment = unsafe extern "C" fn(*const SpeechSegment);
 type FnDestroyVad = unsafe extern "C" fn(Handle);
 
 type FnCreatePunct = unsafe extern "C" fn(*const OfflinePunctuationConfig) -> Handle;
+
+type FnCreateOnlineRecognizer = unsafe extern "C" fn(*const OnlineRecognizerConfig) -> Handle;
+type FnCreateOnlineStream = unsafe extern "C" fn(Handle) -> Handle;
+type FnOnlineAccept = unsafe extern "C" fn(Handle, i32, *const c_float, i32);
+type FnOnlineInputFinished = unsafe extern "C" fn(Handle);
+type FnIsOnlineReady = unsafe extern "C" fn(Handle, Handle) -> i32;
+type FnDecodeOnline = unsafe extern "C" fn(Handle, Handle);
+type FnGetOnlineResult = unsafe extern "C" fn(Handle, Handle) -> Handle;
+type FnDestroyOnlineResult = unsafe extern "C" fn(Handle);
+type FnOnlineIsEndpoint = unsafe extern "C" fn(Handle, Handle) -> i32;
+type FnOnlineReset = unsafe extern "C" fn(Handle, Handle);
+type FnDestroyOnlineStream = unsafe extern "C" fn(Handle);
+type FnDestroyOnlineRecognizer = unsafe extern "C" fn(Handle);
 type FnPunctAdd = unsafe extern "C" fn(Handle, *const c_char) -> *const c_char;
 type FnPunctFreeText = unsafe extern "C" fn(*const c_char);
 type FnDestroyPunct = unsafe extern "C" fn(Handle);
@@ -331,6 +418,18 @@ pub struct Api {
     pub punct_add: FnPunctAdd,
     pub punct_free: FnPunctFreeText,
     pub punct_destroy: FnDestroyPunct,
+    pub online_create: FnCreateOnlineRecognizer,
+    pub online_create_stream: FnCreateOnlineStream,
+    pub online_accept: FnOnlineAccept,
+    pub online_input_finished: FnOnlineInputFinished,
+    pub online_is_ready: FnIsOnlineReady,
+    pub online_decode: FnDecodeOnline,
+    pub online_get_result: FnGetOnlineResult,
+    pub online_destroy_result: FnDestroyOnlineResult,
+    pub online_is_endpoint: FnOnlineIsEndpoint,
+    pub online_reset: FnOnlineReset,
+    pub online_destroy_stream: FnDestroyOnlineStream,
+    pub online_destroy_recognizer: FnDestroyOnlineRecognizer,
 }
 
 pub unsafe fn cstr_ptr(p: *const c_char) -> Option<&'static str> {
@@ -400,6 +499,18 @@ impl Api {
                 punct_add: sym!("SherpaOfflinePunctuationAddPunct"),
                 punct_free: sym!("SherpaOfflinePunctuationFreeText"),
                 punct_destroy: sym!("SherpaOnnxDestroyOfflinePunctuation"),
+                online_create: sym!("SherpaOnnxCreateOnlineRecognizer"),
+                online_create_stream: sym!("SherpaOnnxCreateOnlineStream"),
+                online_accept: sym!("SherpaOnnxOnlineStreamAcceptWaveform"),
+                online_input_finished: sym!("SherpaOnnxOnlineStreamInputFinished"),
+                online_is_ready: sym!("SherpaOnnxIsOnlineStreamReady"),
+                online_decode: sym!("SherpaOnnxDecodeOnlineStream"),
+                online_get_result: sym!("SherpaOnnxGetOnlineStreamResult"),
+                online_destroy_result: sym!("SherpaOnnxDestroyOnlineRecognizerResult"),
+                online_is_endpoint: sym!("SherpaOnnxOnlineStreamIsEndpoint"),
+                online_reset: sym!("SherpaOnnxOnlineStreamReset"),
+                online_destroy_stream: sym!("SherpaOnnxDestroyOnlineStream"),
+                online_destroy_recognizer: sym!("SherpaOnnxDestroyOnlineRecognizer"),
             })
         }
     }

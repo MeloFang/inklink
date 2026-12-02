@@ -17,6 +17,7 @@
 mod audio;
 mod engine;
 mod ffi;
+mod stream;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -73,6 +74,34 @@ fn main() {
                     eprintln!("voice: {e}");
                     std::process::exit(3);
                 }
+            }
+        }
+        Some("listen") => {
+            // M5.1 说话上屏内核：stdin PCM → stdout 行式 JSON（partial/final）
+            let mut model_dir = default_model_dir()
+                .parent()
+                .map(|p| p.join("streaming-zh-14m"))
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
+                });
+            let mut threads = 2i32;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--model-dir" if i + 1 < args.len() => {
+                        model_dir = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--threads" if i + 1 < args.len() => {
+                        threads = args[i + 1].parse().unwrap_or(2);
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if let Err(e) = stream::listen_loop(&model_dir, threads) {
+                eprintln!("voice: {e}");
+                std::process::exit(3);
             }
         }
         Some("transcribe") => {
@@ -214,7 +243,7 @@ fn run_transcribe(
     Ok(())
 }
 
-fn jstr(s: &str) -> String {
+pub fn jstr(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
