@@ -57,8 +57,10 @@ const ID_AI_KEY: usize = 112;
 const ID_MEETING_INVITE: usize = 120;
 const ID_MEETING_JOIN: usize = 121;
 const ID_REC_DIR: usize = 124;
-/// 会议记录目录（MeetingDir）
-const ID_MEETING_DIR: usize = 125;
+/// 会议记录目录（MeetingDir）。**不能与 ID_MEETING_JOIN_REC(125) 重号**：
+/// 2026-12-02 加这个控件时撞号了——WM_COMMAND 按 ID 分发，在会议目录框里
+/// 打字会误触「入会并听记」（真机上差点自动录会议）。
+const ID_MEETING_DIR: usize = 126;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
 const ID_MEETING_JOIN_REC: usize = 125;
