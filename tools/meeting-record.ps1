@@ -82,12 +82,22 @@ Write-Stage '录音中（点停止结束）'
 if (-not (Test-Path $wav)) { Write-Host '录音没产出 wav，停在这。'; exit 1 }
 
 # ── 4 会后自动转写出 .md ──────────────────────────────────
-$asr = Join-Path $here 'asr-sensevoice.py'
+# 优先 inklink-voice.exe（Rust+ONNX，模型自带、不依赖 Python，ADR-0011）；
+# 没装 voice.exe 或没模型时回落到 asr-sensevoice.py（老机器路径）。
 $md = [System.IO.Path]::ChangeExtension($wav, '.md')
 $asrStatus = Join-Path $env:LOCALAPPDATA 'inklink\asr.status'
 Write-Stage '转写中…'
-$env:ASR_STATUS_FILE = $asrStatus
-& python $asr --wav $wav --seconds 10800 --archive --status $asrStatus
+$voiceExe = Join-Path $here 'inklink-voice.exe'
+$voiceModel = Join-Path $here 'models'
+$usedVoice = $false
+if ((Test-Path $voiceExe) -and (Test-Path (Join-Path $voiceModel 'model.int8.onnx'))) {
+    & $voiceExe transcribe $wav --model-dir $voiceModel --threads 4 --archive --status $asrStatus
+    $usedVoice = $true
+} else {
+    $asr = Join-Path $here 'asr-sensevoice.py'
+    $env:ASR_STATUS_FILE = $asrStatus
+    & python $asr --wav $wav --seconds 10800 --archive --status $asrStatus
+}
 # --archive 的落点在脚本里算（<笔记目录>\会议记录\…），从状态文件的"完成|路径"取回来
 if (Test-Path $asrStatus) {
     $lastLine = Get-Content $asrStatus -Tail 1
@@ -98,6 +108,7 @@ if (Test-Path $md) {
     Write-Host "文字稿：$md"
 } else {
     Write-Stage '转写失败，wav 仍在'
-    Write-Host "转写没出 .md（需要 python + funasr）。wav：$wav"
+    if ($usedVoice) { Write-Host "转写没出 .md（voice.exe 失败，看 asr.status）。wav：$wav" }
+    else { Write-Host "转写没出 .md（需要 python + funasr）。wav：$wav" }
     exit 1
 }

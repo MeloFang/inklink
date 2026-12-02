@@ -108,7 +108,7 @@ if (Test-Path $ico) { Copy-Item $ico (Join-Path $PF 'inklink.ico') -Force
 # 会议页（M5.5）三件套：设置在 exe 同目录找它们
 $meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
 if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $PF 'inklink-meeting.exe') -Force }
-foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1') {
+foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1', 'meeting-schedule.ps1', 'meeting-remind.ps1') {
     $src = Join-Path $root "tools\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
 }

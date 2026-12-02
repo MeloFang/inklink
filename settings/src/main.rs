@@ -64,6 +64,8 @@ const ID_MEETING_DIR: usize = 126;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
 const ID_MEETING_JOIN_REC: usize = 125;
+/// 排期听记（会前 5 分钟提醒，用户可选自动入会）
+const ID_MEETING_SCHEDULE: usize = 127;
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
 const AI_PROVIDERS: &[&str] = &["ollama", "openai"];
@@ -809,26 +811,27 @@ unsafe fn build_ui(hwnd: HWND) {
     );
     let _join = button(Some(p), "解析并入会", X0, 172, 116, ID_MEETING_JOIN);
     let join_rec = button(Some(p), "入会并听记", X0 + 128, 172, 116, ID_MEETING_JOIN_REC);
+    let schedule = button(Some(p), "排期听记（会前 5 分钟提醒）", X0, 200, 200, ID_MEETING_SCHEDULE);
     para(
         p,
-        "「解析并入会」只唤起客户端；「入会并听记」会唤起后自动录电脑里的声音，点「停止听记」后自动转写出 .md（录到默认 180 分钟自动停）。",
-        206,
+        "「解析并入会」只唤起客户端；「入会并听记」立刻开录。点「排期听记」会按邀请里的会议时间排个提醒——到会前 5 分钟弹框问你「替我入会」还是「我自己来」，选替你就自动入会、录音、到点自动停、转写归档。",
+        232,
     );
     label(
         p,
         "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
         X0,
-        238,
+        282,
         PAGE_W,
     );
-    label(p, "录音目录", X0, 272, 76);
-    let record_dir = text(p, X0 + 80, 268, PAGE_W - 80, ID_REC_DIR);
+    label(p, "录音目录", X0, 312, 76);
+    let record_dir = text(p, X0 + 80, 308, PAGE_W - 80, ID_REC_DIR);
     // 会议记录目录与「词库」页的笔记目录分开：前者是纪要归档地，后者是语料导入源。
     // 2026-12-02 教训：以前只有 NotesDir，用户改会议归档把词库导入源一起改了。
-    label(p, "会议记录目录", X0, 300, 96);
-    let meeting_dir = text(p, X0 + 100, 296, PAGE_W - 100, ID_MEETING_DIR);
-    let rec_toggle = button(Some(p), "开始录音", X0, 322, 116, ID_REC_TOGGLE);
-    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 322, 116, ID_REC_TRANSCRIBE);
+    label(p, "会议记录目录", X0, 340, 96);
+    let meeting_dir = text(p, X0 + 100, 336, PAGE_W - 100, ID_MEETING_DIR);
+    let rec_toggle = button(Some(p), "开始录音", X0, 362, 116, ID_REC_TOGGLE);
+    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 362, 116, ID_REC_TRANSCRIBE);
     when(
         p,
         "录音只在点按钮后开始，不上传；转写在后台跑，完成后归档到「会议记录目录」\\会议记录\\。录音目录留空 = %LOCALAPPDATA%\\inklink\\record；会议记录目录留空 = 跟随笔记目录。",
@@ -1144,6 +1147,60 @@ fn exe_dir() -> std::path::PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|x| x.to_path_buf()))
         .unwrap_or_default()
+}
+
+/// 排期听记：把邀请交给 meeting-schedule.ps1，按会议时间排「会前 N 分钟提醒」。
+///
+/// 为什么不在设置窗里自己算时间：解析/时区/格式差异都在 PowerShell 脚本里处理过，
+/// 设置窗只负责"把邀请写过去、把结果念给用户听"（脚本输出带 OK:/FAIL: 前缀）。
+fn on_meeting_schedule() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    let text = text_of_long(ui.meeting_invite);
+    if text.trim().is_empty() {
+        set_status("先把会议邀请粘到上面的框里（要含会议时间，比如 2026-12-03 10:30）。");
+        return;
+    }
+    let script = exe_dir().join("meeting-schedule.ps1");
+    if !script.is_file() {
+        set_status("找不到 meeting-schedule.ps1 —— 重新部署一次再试。");
+        return;
+    }
+    let inv = std::env::temp_dir().join("inklink-invite.txt");
+    if std::fs::write(&inv, text.as_bytes()).is_err() {
+        set_status("写临时文件失败，检查 %TEMP% 权限。");
+        return;
+    }
+    set_status_now("正在排期…");
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-InviteFile")
+        .arg(&inv)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with("OK:") || l.starts_with("FAIL:"))
+                .unwrap_or("排期没有输出结果");
+            let msg = line.trim_start_matches("OK: ").trim_start_matches("FAIL: ");
+            set_status(msg);
+        }
+        Err(e) => set_status(&format!("排期脚本没跑起来：{e}")),
+    }
 }
 
 fn on_meeting_join() {
@@ -1573,6 +1630,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ID_REC_TOGGLE => on_rec_toggle(),
                 ID_REC_TRANSCRIBE => on_rec_transcribe(hwnd),
                 ID_MEETING_JOIN_REC => on_meeting_join_rec(hwnd),
+                ID_MEETING_SCHEDULE => on_meeting_schedule(),
                 id => {
                     if let Some(page) = page_of_tab(id) {
                         let ui = UI.with(|u| u.borrow().to_snapshot());

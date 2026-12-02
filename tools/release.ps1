@@ -138,8 +138,11 @@ Copy-Item $warmExe (Join-Path $files 'inklink-warm.exe') -Force
 # 会议页（M5.5）的三件套：设置在 exe 同目录找它们
 $meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
 if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force }
-Copy-Item (Join-Path $root 'tools\record-voice.ps1') (Join-Path $files 'record-voice.ps1') -Force
-Copy-Item (Join-Path $root 'tools\asr-sensevoice.py') (Join-Path $files 'asr-sensevoice.py') -Force
+foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1',
+               'meeting-schedule.ps1', 'meeting-remind.ps1') {
+    $src = Join-Path $root "tools\$f"
+    if (Test-Path $src) { Copy-Item $src (Join-Path $files $f) -Force }
+}
 Write-Host '  DLL + 引擎 + 设置窗 OK'
 
 # ── 3. rime 数据 ───────────────────────────────────────────────
