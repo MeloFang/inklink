@@ -123,8 +123,12 @@ if (Test-Path $voiceExe) {
         if (Test-Path $src) { Copy-Item $src (Join-Path $PF $d) -Force }
     }
     # 模型目录：从开发机模型库拷 sensevoice 三件套 + 标点（有则拷）
+    # 模型布局必须与 voice.exe/settings 的解析一致：models\ 下**直接**放
+    # model.int8.onnx / tokens.txt / silero_vad.onnx（不带 sensevoice 子目录），
+    # 标点放 models\punctuation\。第一版拷进 models\sensevoice\ 就是空转
+    # —— exe 找不到模型全靠兜底路径才跑起来（2026-12-02 实测抓的）。
     $mdlSrc = 'C:\dsh\work\models\sherpa\sensevoice'
-    $mdlDst = Join-Path $PF 'models\sensevoice'
+    $mdlDst = Join-Path $PF 'models'
     if (Test-Path $mdlSrc) {
         New-Item -ItemType Directory -Force $mdlDst | Out-Null
         foreach ($f in 'model.int8.onnx', 'tokens.txt', 'silero_vad.onnx') {
