@@ -1,6 +1,6 @@
 [package]
 name = "inklink-setup"
-version = "2.2.27"
+version = "2.2.28"
 edition = "2021"
 description = "inklink 单文件安装器"
 

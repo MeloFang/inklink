@@ -140,6 +140,13 @@ if (Test-Path $voiceExe) {
             New-Item -ItemType Directory -Force (Join-Path $PF 'models\punctuation') | Out-Null
             Copy-Item "$punctSrc\*" (Join-Path $PF 'models\punctuation\') -Force
         }
+        # 流式模型（mic/listen 说话上屏，M5.1）：四件套 ~29.5MB，落 models\streaming-zh-14m
+        $stSrc = 'C:\dsh\work\models\sherpa\streaming-zh-14m'
+        if (Test-Path $stSrc) {
+            $stDst = Join-Path $PF 'models\streaming-zh-14m'
+            New-Item -ItemType Directory -Force $stDst | Out-Null
+            Copy-Item "$stSrc\*" "$stDst\" -Force
+        }
         Write-Host '  voice.exe + sherpa DLL + 模型已部署' -ForegroundColor Green
     }
 }

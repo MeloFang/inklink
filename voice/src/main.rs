@@ -80,12 +80,7 @@ fn main() {
         }
         Some("listen") => {
             // M5.1 说话上屏内核：stdin PCM → stdout 行式 JSON（partial/final）
-            let mut model_dir = default_model_dir()
-                .parent()
-                .map(|p| p.join("streaming-zh-14m"))
-                .unwrap_or_else(|| {
-                    std::path::PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
-                });
+            let mut model_dir = mic_model_dir();
             let mut threads = 2i32;
             let mut i = 1;
             while i < args.len() {
@@ -109,12 +104,7 @@ fn main() {
         Some("mic") => {
             // M5.1「按住说话上屏」的采集端：本进程开麦，stdout 出 partial/final。
             // 停止 = 调用方 kill 本进程（音频无持久状态，强杀无害）。
-            let mut model_dir = default_model_dir()
-                .parent()
-                .map(|p| p.join("streaming-zh-14m"))
-                .unwrap_or_else(|| {
-                    std::path::PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
-                });
+            let mut model_dir = mic_model_dir();
             let mut threads = 2i32;
             let mut out_file: Option<PathBuf> = None;
             let mut i = 1;
@@ -246,6 +236,31 @@ fn default_model_dir() -> PathBuf {
         }
     }
     PathBuf::from(r"C:\dsh\work\models\sherpa\sensevoice")
+}
+
+/// 流式模型目录（mic/listen 用）。三处找，全失败给开发机路径让报错可读：
+/// 1. %LOCALAPPDATA%\inklink\models\streaming-zh-14m（用户机器标准位置）
+/// 2. exe 同目录 models\streaming-zh-14m（随包布局）
+/// 3. 开发机（打样期）
+/// 教训（2026-12-02 抓的）：别用 default_model_dir().parent().join() 拼——
+/// parent() 会把 models 这层剥掉，拼出 "安装目录\streaming-zh-14m" 的错路径。
+fn mic_model_dir() -> PathBuf {
+    let name = "streaming-zh-14m";
+    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(la).join("inklink").join("models").join(name);
+        if p.join("tokens.txt").exists() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            let p = d.join("models").join(name);
+            if p.join("tokens.txt").exists() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from(r"C:\dsh\work\models\sherpa\streaming-zh-14m")
 }
 
 fn run_transcribe(

@@ -1,6 +1,6 @@
 [package]
 name = "inklink-settings"
-version = "2.2.27"
+version = "2.2.28"
 edition = "2021"
 
 [[bin]]
