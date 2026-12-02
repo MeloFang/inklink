@@ -93,6 +93,33 @@ PyTorch 版也不是标准答案。
 
 默认档按 CPU 核数 + 内存自动推荐，用户可改。
 
+## 省电档验收（2026-12-02 待验证，网络恢复后跑）
+
+`streaming-zipformer-zh-14M` int8 这条路**还没实测**：模型要联网下载，当天整机断网
+（baidu/aliyun/hf-mirror 全超时）。工具已就绪，一条命令就能出结论：
+
+```powershell
+python tools/fetch-asr-model.py streaming-zh-14m
+python tools/probe-asr-streaming.py --wav <30分钟真实会议.wav> `
+    --model-dir C:\dsh\work\models\sherpa\streaming-zh-14m --threads 2 --chunk 0.1
+python tools/compare-asr.py <streaming结果>.json <sensevoice结果>.json
+```
+
+**这个档位只服务 M5.1「按住说话 → 上屏」，不服务会议转写。** 所以验收标准按"口述短句"
+定，不按"会议纪要"定：
+
+| 指标 | 阈值 | 为什么是这个数 |
+|:---|:---|:---|
+| 首字延迟 | **≤ 800 ms** | 说话时超过 1 秒没反应，用户会以为没录上（讯飞那类产品大致都在 500–800ms） |
+| chunk p95 解码耗时 | **≤ chunk 时长**（100ms） | 一旦超过就会越积越多，最后"说着说着停住"。工具里 `chunks_behind_realtime_pct` 必须接近 0 |
+| 内存峰值 | **≤ 250 MB**（Python 口径） | 4 GB 机器的输入法常驻预算；SenseVoice 是 857 MB，流式模型必须明显更轻 |
+| 干净语音准确率 | **≥ 85%** | TTS 那 96 字标准答案作基准；低于 85% 不如让用户手打 |
+| 真实会议 | 只记录，不设阈值 | 14M 模型做会议转写一定明显差于 SenseVoice，这是预期内的分工，不是失败 |
+
+**判定规则**：五项里"首字延迟 / 跟不上实时"任一项不达标 → 省电档改用更小的
+`streaming-zipformer-en-20M` 之外的方案，或干脆把省电档降级为"只支持短句、会议功能置灰"，
+**不允许**在 4 GB 机器上默认开 SenseVoice（857 MB 会把它挤死）。
+
 ## 不做
 
 - ❌ 不带 Python / torch 进发布物（这正是要换运行时的原因）
