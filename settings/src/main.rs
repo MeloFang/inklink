@@ -57,6 +57,8 @@ const ID_AI_KEY: usize = 112;
 const ID_MEETING_INVITE: usize = 120;
 const ID_MEETING_JOIN: usize = 121;
 const ID_REC_DIR: usize = 124;
+/// 会议记录目录（MeetingDir）
+const ID_MEETING_DIR: usize = 125;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
 const ID_MEETING_JOIN_REC: usize = 125;
@@ -134,6 +136,9 @@ struct Ui {
     hint: HWND,
     corpus: HWND,
     record_dir: HWND,
+    /// 会议记录目录（MeetingDir）：会议纪要/转写稿归档到哪；留空 = 跟随笔记目录
+    meeting_dir: HWND,
+
     meeting_invite: HWND,
     rec_toggle: HWND,
     rec_transcribe: HWND,
@@ -173,6 +178,7 @@ fn read_form(ui: &Ui) -> Result<Config, String> {
         // 笔记目录可以留空（= 导入脚本用内置默认）
         corpus_path: text_of(ui.corpus).trim().to_string(),
         record_dir: text_of(ui.record_dir).trim().to_string(),
+        meeting_dir: text_of(ui.meeting_dir).trim().to_string(),
     })
 }
 
@@ -196,6 +202,10 @@ struct Config {
     corpus_path: String,
     /// 录音目录（会议页用）；空 = %LOCALAPPDATA%\inklink\record
     record_dir: String,
+    /// 会议记录目录（MeetingDir）：会议纪要归档到哪；空 = 跟随笔记目录
+    /// 与 corpus_path（笔记目录/词库导入源）分开——2026-12-02 的教训：
+    /// 以前只有 NotesDir，用户改会议归档位置把词库导入源一起改了。
+    meeting_dir: String,
 }
 
 /// 地址留空就当默认值。**不能把空串写进注册表**：引擎那边空串也会退回默认，
@@ -400,6 +410,7 @@ fn default_config() -> Config {
         hint: false,
         corpus_path: String::new(),
         record_dir: String::new(),
+        meeting_dir: String::new(),
     }
 }
 
@@ -429,6 +440,7 @@ fn load_config() -> Config {
         let hint = matches!(read_dword(h, "Hint"), Some(v) if v != 0);
         let corpus_path = read_sz(h, "NotesDir").unwrap_or_default();
         let record_dir = read_sz(h, "RecordDir").unwrap_or_default();
+        let meeting_dir = read_sz(h, "MeetingDir").unwrap_or_default();
         RegCloseKey(h);
         Config {
             dark,
@@ -444,6 +456,7 @@ fn load_config() -> Config {
             hint,
             corpus_path,
             record_dir,
+            meeting_dir,
         }
     }
 }
@@ -465,7 +478,8 @@ fn save_config(c: Config) -> bool {
             && write_sz(h, "AI_ApiKey", &c.ai_key)
             && write_dword(h, "Hint", if c.hint { 1 } else { 0 })
             && write_sz(h, "NotesDir", &c.corpus_path)
-            && write_sz(h, "RecordDir", &c.record_dir);
+            && write_sz(h, "RecordDir", &c.record_dir)
+            && write_sz(h, "MeetingDir", &c.meeting_dir);
         RegCloseKey(h);
         ok
     }
@@ -525,6 +539,7 @@ unsafe fn fill_form(ui: &Ui, c: &Config) {
     set_text(ui.undo, &c.undo_ms.to_string());
     set_text(ui.corpus, &c.corpus_path);
     set_text(ui.record_dir, &c.record_dir);
+    set_text(ui.meeting_dir, &c.meeting_dir);
     set_check(ui.ai_enable, c.ai_enabled);
     let sel = AI_PROVIDERS
         .iter()
@@ -787,30 +802,34 @@ unsafe fn build_ui(hwnd: HWND) {
         "EDIT",
         "",
         meeting_style,
-        (X0, 88, PAGE_W, 100),
+        (X0, 88, PAGE_W, 76),
         ID_MEETING_INVITE,
     );
-    let _join = button(Some(p), "解析并入会", X0, 198, 116, ID_MEETING_JOIN);
-    let join_rec = button(Some(p), "入会并听记", X0 + 128, 198, 116, ID_MEETING_JOIN_REC);
+    let _join = button(Some(p), "解析并入会", X0, 172, 116, ID_MEETING_JOIN);
+    let join_rec = button(Some(p), "入会并听记", X0 + 128, 172, 116, ID_MEETING_JOIN_REC);
     para(
         p,
         "「解析并入会」只唤起客户端；「入会并听记」会唤起后自动录电脑里的声音，点「停止听记」后自动转写出 .md（录到默认 180 分钟自动停）。",
-        232,
+        206,
     );
     label(
         p,
         "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
         X0,
-        268,
+        238,
         PAGE_W,
     );
-    label(p, "录音目录", X0, 296, 76);
-    let record_dir = text(p, X0 + 80, 292, PAGE_W - 80, ID_REC_DIR);
+    label(p, "录音目录", X0, 272, 76);
+    let record_dir = text(p, X0 + 80, 268, PAGE_W - 80, ID_REC_DIR);
+    // 会议记录目录与「词库」页的笔记目录分开：前者是纪要归档地，后者是语料导入源。
+    // 2026-12-02 教训：以前只有 NotesDir，用户改会议归档把词库导入源一起改了。
+    label(p, "会议记录目录", X0, 300, 96);
+    let meeting_dir = text(p, X0 + 100, 296, PAGE_W - 100, ID_MEETING_DIR);
     let rec_toggle = button(Some(p), "开始录音", X0, 322, 116, ID_REC_TOGGLE);
     let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 322, 116, ID_REC_TRANSCRIBE);
     when(
         p,
-        "录音只在点按钮后开始，不上传；转写在后台跑，完成后同目录出 .md。录音目录留空 = %LOCALAPPDATA%\\inklink\\record。",
+        "录音只在点按钮后开始，不上传；转写在后台跑，完成后归档到「会议记录目录」\\会议记录\\。录音目录留空 = %LOCALAPPDATA%\\inklink\\record；会议记录目录留空 = 跟随笔记目录。",
     );
 
     // ── 7 关于 ────────────────────────────────────────────
@@ -867,6 +886,7 @@ unsafe fn build_ui(hwnd: HWND) {
         hint,
         corpus,
         record_dir,
+        meeting_dir,
         meeting_invite,
         rec_toggle,
         rec_transcribe,

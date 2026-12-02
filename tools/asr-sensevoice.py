@@ -62,9 +62,15 @@ def notes_root(override):
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\inklink\Config") as k:
-            v = winreg.QueryValueEx(k, "NotesDir")[0]
-            if v and v.strip():
-                return v.strip()
+            # 先 MeetingDir（会议归档专用），再 NotesDir（笔记目录=词库导入源）。
+            # 2026-12-02 教训：以前只有 NotesDir，改会议归档位置会连带改掉词库导入源。
+            for name in ("MeetingDir", "NotesDir"):
+                try:
+                    v = winreg.QueryValueEx(k, name)[0]
+                except OSError:
+                    continue
+                if v and v.strip():
+                    return v.strip()
     except OSError:
         pass
     return ""

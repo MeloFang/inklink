@@ -120,7 +120,8 @@ fn notes_root(override_notes: &str) -> String {
     if !override_notes.trim().is_empty() {
         return override_notes.trim().to_string();
     }
-    // 注册表读 NotesDir（HKCU\Software\inklink\Config）
+    // 注册表读会议归档目录：先 MeetingDir（专用），再 NotesDir（笔记目录=词库导入源）。
+    // 2026-12-02 教训：以前只有 NotesDir，用户改会议归档位置会把词库导入源一起改掉。
     unsafe {
         use std::os::raw::c_void;
         extern "system" {
@@ -138,26 +139,25 @@ fn notes_root(override_notes: &str) -> String {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let val: Vec<u16> = "NotesDir"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut buf = [0u16; 512];
-        let mut len = (buf.len() * 2) as u32;
-        let rc = RegGetValueW(
-            0x8000_0001 as *mut c_void, // HKEY_CURRENT_USER
-            sub.as_ptr(),
-            val.as_ptr(),
-            0x0000_0002, // RRF_RT_REG_SZ
-            std::ptr::null_mut(),
-            buf.as_mut_ptr() as *mut c_void,
-            &mut len,
-        );
-        if rc == 0 {
-            let chars = (len as usize / 2).saturating_sub(1);
-            let s = String::from_utf16_lossy(&buf[..chars]);
-            if !s.trim().is_empty() {
-                return s.trim().to_string();
+        for name in ["MeetingDir", "NotesDir"] {
+            let val: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut buf = [0u16; 512];
+            let mut len = (buf.len() * 2) as u32;
+            let rc = RegGetValueW(
+                0x8000_0001 as *mut c_void, // HKEY_CURRENT_USER
+                sub.as_ptr(),
+                val.as_ptr(),
+                0x0000_0002, // RRF_RT_REG_SZ
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut len,
+            );
+            if rc == 0 {
+                let chars = (len as usize / 2).saturating_sub(1);
+                let s = String::from_utf16_lossy(&buf[..chars]);
+                if !s.trim().is_empty() {
+                    return s.trim().to_string();
+                }
             }
         }
     }
