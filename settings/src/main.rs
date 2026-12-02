@@ -1352,31 +1352,67 @@ fn on_rec_transcribe(hwnd: HWND) {
         set_status("还没有录音文件，先点「开始录音」。");
         return;
     };
-    let script = exe_dir().join("asr-sensevoice.py");
-    if !script.is_file() {
-        set_status("找不到 asr-sensevoice.py —— 重新部署一次再试。");
-        return;
-    }
-    let out = wav.with_extension("md");
     let status_file = local_inklink_dir().join("asr.status");
-    let spawned = Command::new("python")
-        .arg(&script)
-        .arg("--wav")
-        .arg(&wav)
-        .arg("--seconds")
-        .arg("7200")
-        // 归档：落到 <笔记目录>\会议记录\YYYY-MM-DD-<录音名>.md（笔记目录没填就落录音旁边）
-        .arg("--archive")
-        .arg("--status")
-        .arg(&status_file)
-        .env("ASR_STATUS_FILE", &status_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    // 优先 inklink-voice.exe（Rust+ONNX，ADR-0011）：模型自带、无需 Python。
+    // 模型目录按 exe 同目录 models\（M5.2 发布布局）。
+    let voice = exe_dir().join("inklink-voice.exe");
+    let spawned = if voice.is_file() {
+        let model_dir = exe_dir().join("models");
+        let ok = model_dir.join("model.int8.onnx").is_file();
+        if !ok {
+            set_status("voice.exe 在，但 models\\ 里没有模型 —— 先放模型或等 Python 兜底。");
+            None
+        } else {
+            Command::new(&voice)
+                .arg("transcribe")
+                .arg(&wav)
+                .arg("--model-dir")
+                .arg(&model_dir)
+                .arg("--threads")
+                .arg("4")
+                // 归档：落到 <笔记目录>\会议记录\YYYY-MM-DD-<录音名>.md（协议与 Python 版一致）
+                .arg("--archive")
+                .arg("--status")
+                .arg(&status_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .ok()
+        }
+    } else {
+        None
+    };
+    // 兜底：老 Python 路径（voice.exe 或模型缺失时——同事的 2.2.26 机器）
+    let spawned = match spawned {
+        Some(c) => Some(c),
+        None => {
+            let script = exe_dir().join("asr-sensevoice.py");
+            if !script.is_file() {
+                set_status("找不到 inklink-voice.exe 和 asr-sensevoice.py —— 重新部署一次再试。");
+                return;
+            }
+            Command::new("python")
+                .arg(&script)
+                .arg("--wav")
+                .arg(&wav)
+                .arg("--seconds")
+                .arg("7200")
+                .arg("--archive")
+                .arg("--status")
+                .arg(&status_file)
+                .env("ASR_STATUS_FILE", &status_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .ok()
+        }
+    };
     match spawned {
-        Ok(c) => {
+        Some(c) => {
             // 定时器只在转写期间开：每秒读一次 asr.status 最后一条刷新状态行，
             // 到终态就关表。SenseVoice 没有流式进度，给的是诚实的阶段文本。
             *ASR_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
@@ -1384,7 +1420,7 @@ fn on_rec_transcribe(hwnd: HWND) {
             set_status("转写中：启动…");
             UI.with(|u| unsafe { set_text(u.borrow().rec_transcribe, "转写中…") });
         }
-        Err(e) => set_status(&format!("转写没能启动（需要 python + funasr）：{e}")),
+        None => set_status("转写没能启动（voice.exe 与 python 都没成）"),
     }
 }
 
