@@ -1152,6 +1152,29 @@ CI 里拿它做冒烟测试；`--uninstall` 删文件 + 清注册表。
 OV 级签名，但硬性前提是"构建能从你自己的仓库可验证"——所以上 CI 是申请签名**之前**必须做完的
 那一步。买 OV 证书 $150–300/年，且 2024 起 EV 也不再即时绕过 SmartScreen，不值得现在花。
 
+#### 修引擎学词 use-after-free（2026-12-02，导致 Excel 卡死两次）
+
+**现象**：12-02 19:48 / 20:01，在 Excel 里打字时 Excel 卡住；WER 记录
+`rime-server.exe` 两次 access violation（同一偏移 0xd54d）。引擎一死，宿主进程
+每次按键都在等管道/等引擎重启，表现就是"输入法把 Excel 卡住了"。
+
+**定位手法**（可复用）：用 `/MAP` 重编引擎 → 按 WER 的异常偏移反查落在
+`std::_Tree_val::_Insert_node`；再反汇编找调用点，落到
+`map<string,int>::operator[]`——正是 `learn()` 里 `logf(..., w.apps[app])`。
+
+**根因**：`learn()` 先取 `UserWord& w = g_user[key][word]`，再 `prune_user()`。
+用户词库长期卡在 `USER_MAX_CODES = 4000`（实测码数恒为 4000），每次学新词都进
+prune；新词计数=1 恰好最弱，老逻辑把**刚插入的节点**删了，随后
+`w.apps[app]`（operator[] 会插入）往已释放内存写 → 堆坏 → 下一次 map 插入崩。
+
+**修复**：`prune_user/prune_pairs` 加 `keep` 参数（刚学的码不剪）+ 淘汰全局最弱；
+`learn/learn_pair` 在 prune 前把计数取到栈上。顺带修"字典满时刚选的词立刻被剪掉"
+的体验 bug（等于白学）。
+
+**验证**：`--selftest` 77 项过；新脚本 `tools/stress-engine-learn.py` 用"字典序
+最小的弱码"每轮强制触发 prune——旧二进制 2000 轮里 1765 次 UAF（堆未复用所以没
+立刻崩），修复版 800 轮全过且新码正确保留。
+
 #### 浮条录音格：实心方块 → 小话筒（2026-12-01）
 
 用户反馈浮条第五格（录音）"像个图表"。原来是几个实心矩形拼的：小尺寸下糊成一块，看不出是
