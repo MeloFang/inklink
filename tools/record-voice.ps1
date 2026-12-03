@@ -6,10 +6,17 @@
 # 停止：默认录到 `%LOCALAPPDATA%\inklink\rec.stop` 出现为止（设置窗的「停止录音」按钮会建这个文件）；
 #       也可以给 -Seconds 设上限。
 param(
-    [ValidateSet('mic', 'loopback')][string]$Source = 'mic',
+    [ValidateSet('mic', 'loopback', 'device')][string]$Source = 'mic',
+    # Source=device 时按设备名（子串）采音：虚拟声卡场景用，
+    # 例如会议客户端输出到 CABLE Input，就采 "CABLE Output"。
+    [string]$DeviceName = '',
     [string]$Out = '',
     [int]$Seconds = 0,
     [ValidateRange(1, 1440)][int]$MaxMinutes = 180,
+    # 连续静音超过这么多分钟就自动停（0 = 不启用）。
+    # 无人值守听会时用：会议提前散了不会白录几十分钟（2026-12-03 实测：
+    # 会 08:58 就散了，却一直录到 40 分钟上限）。
+    [ValidateRange(0, 120)][int]$SilenceMinutes = 0,
     [string]$StopFile = (Join-Path $env:LOCALAPPDATA 'inklink\rec.stop')
 )
 
@@ -70,6 +77,23 @@ public static class VoiceRec
     const int CLSCTX_ALL = 0x17;
 
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROPERTYKEY { public Guid fmtid; public int pid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROPVARIANT { public short vt; public short r1; public short r2; public short r3; public IntPtr p; public IntPtr p2; }
+    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        int GetCount(out uint c);
+        int GetAt(uint i, out PROPERTYKEY k);
+        int GetValue(ref PROPERTYKEY k, out PROPVARIANT v);
+        int SetValue(ref PROPERTYKEY k, ref PROPVARIANT v);
+        int Commit();
+    }
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection {
+        int GetCount(out uint c);
+        int Item(uint i, out IMMDevice d);
+    }
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceEnumerator {
         int EnumAudioEndpoints(int f, int s, out IntPtr d);
@@ -107,13 +131,57 @@ public static class VoiceRec
         int GetNextPacketSize(out uint f);
     }
 
-    public static string Record(bool mic, int maxSeconds, string wavPath, string stopFile)
+    public static string Record(bool mic, int maxSeconds, string wavPath, string stopFile, int silenceMs)
     {
-        var sb = new StringBuilder();
         var en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
         IMMDevice dev;
         int flow = mic ? 1 : 0; // eCapture=1 / eRender=0
         if (en.GetDefaultAudioEndpoint(flow, 0, out dev) != 0) return "no device";
+        return Capture(dev, !mic, maxSeconds, wavPath, stopFile, silenceMs);
+    }
+
+    /// 按设备名（子串、不区分大小写）采音。
+    ///
+    /// 用于 VB-Audio Virtual Cable 这类虚拟声卡：会议客户端把声音**输出**到
+    /// "CABLE Input"，那我们就从对应的采集端点 "CABLE Output" 录——
+    /// 这样人能离开电脑、扬声器不出声，但会议声音照样被录下来。
+    /// （2026-12-03 实测：客户端选了 CABLE Input 后，默认扬声器 loopback 全是静音，
+    ///  必须先有这个入口才能录到会。）
+    public static string RecordDevice(string nameSubstr, int maxSeconds, string wavPath, string stopFile, int silenceMs)
+    {
+        var en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IntPtr collPtr;
+        if (en.EnumAudioEndpoints(1, 1, out collPtr) != 0) return "enum failed";
+        var coll = (IMMDeviceCollection)Marshal.GetObjectForIUnknown(collPtr);
+        uint n; coll.GetCount(out n);
+        var names = new StringBuilder();
+        for (uint i = 0; i < n; i++)
+        {
+            IMMDevice d; if (coll.Item(i, out d) != 0) continue;
+            string nm = FriendlyName(d);
+            names.Append(nm).Append("; ");
+            if (nm.IndexOf(nameSubstr, StringComparison.OrdinalIgnoreCase) >= 0)
+                return Capture(d, false, maxSeconds, wavPath, stopFile, silenceMs);
+        }
+        return "device not found: " + nameSubstr + " (available: " + names + ")";
+    }
+
+    static string FriendlyName(IMMDevice d)
+    {
+        IntPtr ps;
+        if (d.OpenPropertyStore(0, out ps) != 0) return "";
+        var store = (IPropertyStore)Marshal.GetObjectForIUnknown(ps);
+        var key = new PROPERTYKEY();
+        key.fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+        key.pid = 14; // PKEY_Device_FriendlyName
+        PROPVARIANT v;
+        if (store.GetValue(ref key, out v) != 0) return "";
+        return v.p == IntPtr.Zero ? "" : Marshal.PtrToStringUni(v.p);
+    }
+
+    static string Capture(IMMDevice dev, bool loopback, int maxSeconds, string wavPath, string stopFile, int silenceMs)
+    {
+        var sb = new StringBuilder();
         Guid iid = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
         object o;
         if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) != 0) return "activate failed";
@@ -124,7 +192,7 @@ public static class VoiceRec
         int rate = Marshal.ReadInt32(fmt, 4);
         short bits = Marshal.ReadInt16(fmt, 14);
         bool isFloat = bits == 32;
-        int flags = mic ? 0 : LOOPBACK;
+        int flags = loopback ? LOOPBACK : 0;
         if (client.Initialize(SHARED, flags, 1000000, 0, fmt, IntPtr.Zero) != 0) return "init failed";
         Guid iidCap = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
         IntPtr capPtr;
@@ -134,6 +202,14 @@ public static class VoiceRec
 
         int dataBytes = 0;
         var deadline = maxSeconds > 0 ? DateTime.UtcNow.AddSeconds(maxSeconds) : DateTime.MaxValue;
+        // 静音自动停：连续 silenceMs 毫秒无有效声音就结束录音。
+        // 阈值 -55 dBFS（会议人声实测 -24 dBFS，静音几乎 -999；虚拟声卡 idle
+        // 的极小底噪会被这个阈值算作静音）。
+        // 变量放在 using 之外：结果输出（stopped=silence）在 using 之后要用。
+        const double SILENCE_RMS = 0.00178;
+        var lastSound = DateTime.UtcNow;
+        double frameAcc = 0; long frameN = 0;
+        bool stoppedBySilence = false;
         using (var fs = new FileStream(wavPath, FileMode.Create, FileAccess.Write))
         using (var bw = new BinaryWriter(fs))
         {
@@ -159,9 +235,21 @@ public static class VoiceRec
                             buf[0] = (byte)(s & 0xFF); buf[1] = (byte)((s >> 8) & 0xFF);
                             bw.Write(buf, 0, 2);
                             dataBytes += 2;
+                            double v2 = s / 32768.0; frameAcc += v2 * v2; frameN++;
                         }
                     }
                     cap.ReleaseBuffer(frames);
+                }
+                if (frameN > 0)
+                {
+                    double frameRms = Math.Sqrt(frameAcc / frameN);
+                    if (frameRms >= SILENCE_RMS) lastSound = DateTime.UtcNow;
+                    frameAcc = 0; frameN = 0;
+                }
+                if (silenceMs > 0 && (DateTime.UtcNow - lastSound).TotalMilliseconds >= silenceMs)
+                {
+                    stoppedBySilence = true;
+                    break;
                 }
                 System.Threading.Thread.Sleep(15);
             }
@@ -174,6 +262,7 @@ public static class VoiceRec
         }
         sb.AppendLine("wav=" + wavPath);
         sb.AppendLine("ch=" + ch + " rate=" + rate + " seconds=" + (dataBytes / 2.0 / ch / rate).ToString("F1"));
+        if (stoppedBySilence) sb.AppendLine("stopped=silence");
         return sb.ToString();
     }
 }
@@ -182,8 +271,14 @@ Add-Type -Path $cs
 try {
     # 由脚本自己维护状态，设置窗启动录音时浮条也能看到真实状态。
     New-Item -ItemType File -Path $stateFile -Force | Out-Null
+    $silenceMs = [int]($SilenceMinutes * 60 * 1000)
     # 录音上限：显式 -Seconds 用于短测；正常录音默认受 -MaxMinutes（180 分钟）保护。
-    $r = [VoiceRec]::Record(($Source -eq 'mic'), $recordSeconds, $Out, $StopFile)
+    if ($Source -eq 'device') {
+        if (-not $DeviceName) { throw "Source=device 需要 -DeviceName（如 'CABLE Output'）" }
+        $r = [VoiceRec]::RecordDevice($DeviceName, $recordSeconds, $Out, $StopFile, $silenceMs)
+    } else {
+        $r = [VoiceRec]::Record(($Source -eq 'mic'), $recordSeconds, $Out, $StopFile, $silenceMs)
+    }
     Write-Host $r
 }
 finally {

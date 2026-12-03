@@ -12,7 +12,7 @@
 //! 这个工具是 M5.5 的探针：先用真实邀请验证「解析对不对、唤起方式对不对」，
 //! 再把同一套逻辑接进设置窗和听记流程。
 
-use inklink_meeting::{Invite, Launch, parse};
+use inklink_meeting::{parse, Invite, Launch};
 
 #[link(name = "shell32")]
 extern "system" {
@@ -45,15 +45,31 @@ fn shell_open(target: &str) -> Result<(), String> {
         )
     };
     // ShellExecuteW 的返回值 > 32 才算成功（历史约定）
-    if rc > 32 { Ok(()) } else { Err(format!("ShellExecuteW 返回 {rc}")) }
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW 返回 {rc}"))
+    }
 }
 
 fn show(inv: &Invite) {
     println!("客户端  : {}", inv.client.label());
-    println!("会议号  : {}", inv.meeting_no.as_deref().unwrap_or("（没抽到）"));
-    println!("主题    : {}", inv.subject.as_deref().unwrap_or("（没抽到）"));
-    println!("时间    : {}", inv.time_text.as_deref().unwrap_or("（没抽到）"));
-    println!("发起人  : {}", inv.organizer.as_deref().unwrap_or("（没抽到）"));
+    println!(
+        "会议号  : {}",
+        inv.meeting_no.as_deref().unwrap_or("（没抽到）")
+    );
+    println!(
+        "主题    : {}",
+        inv.subject.as_deref().unwrap_or("（没抽到）")
+    );
+    println!(
+        "时间    : {}",
+        inv.time_text.as_deref().unwrap_or("（没抽到）")
+    );
+    println!(
+        "发起人  : {}",
+        inv.organizer.as_deref().unwrap_or("（没抽到）")
+    );
     println!("链接    : {}", inv.url.as_deref().unwrap_or("（没抽到）"));
 }
 
@@ -87,9 +103,16 @@ fn main() {
             println!("唤起方式: 打开邀请页 —— {why}");
             println!("目标    : {target}");
         }
-        Some(Launch::Manual { client, meeting_no, why }) => {
+        Some(Launch::Manual {
+            client,
+            meeting_no,
+            why,
+        }) => {
             println!("唤起方式: 手动入会 —— {why}");
-            println!("目标    : 打开「{}」，输入会议号 {meeting_no}", client.label());
+            println!(
+                "目标    : 打开「{}」，输入会议号 {meeting_no}",
+                client.label()
+            );
         }
         None => {
             println!("唤起方式: 无法确定（既没有会议号也没有链接）");

@@ -114,7 +114,11 @@ pub enum Launch {
     /// 只能打开邀请页（H5 / 落地页），由页面再唤起客户端
     Url { target: String, why: &'static str },
     /// 知道客户端和会议号，但既没链接也没验证过深链：只能打开客户端让人手动输入
-    Manual { client: Client, meeting_no: String, why: &'static str },
+    Manual {
+        client: Client,
+        meeting_no: String,
+        why: &'static str,
+    },
 }
 
 impl Invite {
@@ -128,14 +132,20 @@ impl Invite {
                     target: format!("wemeet://page/join?meeting_code={no}"),
                     why: "腾讯会议深链已实测（2026-11-30：带会议号自动入会，无需确认页）",
                 }),
-                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+                None => self.url.clone().map(|u| Launch::Url {
+                    target: u,
+                    why: "没有会议号，只能打开邀请页",
+                }),
             },
             Client::Zoom => match no {
                 Some(no) => Some(Launch::Protocol {
                     target: format!("zoommtg://zoom.us/join?confno={no}"),
                     why: "Zoom 官方深链",
                 }),
-                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+                None => self.url.clone().map(|u| Launch::Url {
+                    target: u,
+                    why: "没有会议号，只能打开邀请页",
+                }),
             },
             // 移动会议：深链是从 H5 页面上抓到的真实格式（2026-11-29 实测），参数是 num 不是 meetingId。
             // 末尾那个 `&` 是页面原样发的，跟着保留，免得对面解析器挑剔。
@@ -144,7 +154,10 @@ impl Invite {
                     target: format!("ysx://com.zhongtai.ysx/app/callup?num={no}&"),
                     why: "移动会议真实深链（从 H5 页抓包，非猜测）",
                 }),
-                None => self.url.clone().map(|u| Launch::Url { target: u, why: "没有会议号，只能打开邀请页" }),
+                None => self.url.clone().map(|u| Launch::Url {
+                    target: u,
+                    why: "没有会议号，只能打开邀请页",
+                }),
             },
             // 飞书 / 钉钉：深链格式还没实测，先老实用邀请页，别猜
             _ => match (&self.url, no) {
@@ -180,6 +193,9 @@ pub fn parse(text: &str) -> Invite {
             } else if is_subject_line(line) {
                 // IM 卡片式邀请没有「会议主题：」这个键，标题就单独一行
                 inv.subject = Some(line.to_string());
+            } else if looks_like_body_subject(line) {
+                // 再兜底：拿通知正文第一句当标题（移动会议常见形态）
+                inv.subject = Some(line.trim().to_string());
             }
         }
         if inv.time_text.is_none() {
@@ -190,7 +206,13 @@ pub fn parse(text: &str) -> Invite {
         if inv.meeting_no.is_none() {
             // 「移动会议：376285390」「会议号：123456789」「会议 ID：123 456 7890」
             for key in [
-                "移动会议", "会议号", "会议 ID", "会议ID", "会议id", "Meeting ID", "meeting id",
+                "移动会议",
+                "会议号",
+                "会议 ID",
+                "会议ID",
+                "会议id",
+                "Meeting ID",
+                "meeting id",
                 // 微信里的快捷格式：`#腾讯会议：896-606-712,腾讯会议的`
                 "腾讯会议",
             ] {
@@ -217,7 +239,11 @@ pub fn parse(text: &str) -> Invite {
     // 时间常常换行成两行：`会议时间:2026/11/29` + 下一行 `21:30-22:00`
     if let Some(t) = inv.time_text.as_mut() {
         if !looks_like_time_range(t) {
-            if let Some(r) = text.lines().map(str::trim).find(|l| looks_like_time_range(l)) {
+            if let Some(r) = text
+                .lines()
+                .map(str::trim)
+                .find(|l| looks_like_time_range(l))
+            {
                 t.push(' ');
                 t.push_str(r);
             }
@@ -225,7 +251,10 @@ pub fn parse(text: &str) -> Invite {
     }
     // 完全没有「会议时间：」键时（手机截图那种）：时间区间和日期通常各占一行，两个都收
     if inv.time_text.is_none() {
-        let range = text.lines().map(str::trim).find(|l| looks_like_time_range(l));
+        let range = text
+            .lines()
+            .map(str::trim)
+            .find(|l| looks_like_time_range(l));
         let date = text
             .lines()
             .map(str::trim)
@@ -242,7 +271,9 @@ pub fn parse(text: &str) -> Invite {
     if inv.meeting_no.is_none() {
         for line in text.lines().map(str::trim) {
             let only_num = !line.is_empty()
-                && line.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-');
+                && line
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == ' ' || c == '-');
             let separated = line.contains(' ') || line.contains('-');
             if only_num && separated {
                 if let Some(no) = pick_number(line, 6, 11) {
@@ -302,7 +333,9 @@ fn pick_number(s: &str, min: usize, max: usize) -> Option<String> {
 
 /// 「13735881123邀请您参加移动会议」→ 手机号；「张三邀请您…」→ 张三。
 fn organizer_of(line: &str) -> Option<String> {
-    let pos = line.find("邀请您参加").or_else(|| line.find("邀请你参加"))?;
+    let pos = line
+        .find("邀请您参加")
+        .or_else(|| line.find("邀请你参加"))?;
     let head = line[..pos].trim();
     if head.is_empty() || head.chars().count() > 20 {
         return None;
@@ -318,7 +351,12 @@ fn find_url(line: &str) -> Option<String> {
         .min()?;
     let mut end = start;
     for (i, c) in line[start..].char_indices() {
-        let stop = c.is_whitespace() || is_cjk(c) || matches!(c, '。' | '，' | '、' | '）' | '」' | '』' | '"' | '\'' | '“' | '”');
+        let stop = c.is_whitespace()
+            || is_cjk(c)
+            || matches!(
+                c,
+                '。' | '，' | '、' | '）' | '」' | '』' | '"' | '\'' | '“' | '”'
+            );
         if stop {
             break;
         }
@@ -340,6 +378,45 @@ fn find_url(line: &str) -> Option<String> {
 /// 收敛条件都来自实测样本：`形而上的快速会议`、`137****1123发起的快速会议`、
 /// `形而上学预定的会议` 要收；`腾讯会议`（客户端名）、`会议已经开始，请尽快加入会议`
 /// （状态提示）不能收。
+/// 兜底取标题：邀请里既没有「主题：」也没有「XX会议」独立标题行时
+/// （移动会议的通知就是"@所有人 + 正文 + 时间 + 号 + 链接"），
+/// 拿第一句正文当标题——否则归档文件名只能是录音时间戳，毫无信息量。
+///
+/// 判定：不以 @/【 开头、不含字段关键词、长度 6..80 字符、不是纯数字。
+fn looks_like_body_subject(line: &str) -> bool {
+    const FIELD_WORDS: [&str; 10] = [
+        "会议时间",
+        "移动会议",
+        "会议号",
+        "参会链接",
+        "点击链接",
+        "入会",
+        "敬请",
+        "邀请你",
+        "时间：",
+        "链接：",
+    ];
+    let t = line.trim();
+    let n = t.chars().count();
+    if n < 6 || n > 80 {
+        return false;
+    }
+    if t.starts_with('@') || t.starts_with("【") {
+        return false;
+    }
+    // 链接行不是标题（只粘一个链接的邀请，标题就该是 None）
+    if t.contains("://") || t.starts_with("www.") {
+        return false;
+    }
+    if FIELD_WORDS.iter().any(|w| t.contains(w)) {
+        return false;
+    }
+    if t.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
+        return false;
+    }
+    true
+}
+
 fn is_subject_line(line: &str) -> bool {
     const CLIENT_WORDS: [&str; 5] = ["腾讯会议", "移动会议", "云视讯", "飞书", "钉钉"];
     const NOISE: [&str; 8] = ["请", "点击", "立即", "已经", "加入", "链接", "开始", "主题"];
@@ -365,7 +442,9 @@ fn is_subject_line(line: &str) -> bool {
 /// 像 `21:30-22:00` / `21:30 - 22:00` / `21:30—22:00` 这样的时间区间。
 fn looks_like_time_range(s: &str) -> bool {
     let t = s.trim();
-    let Some((h, m)) = t.split_once(':') else { return false };
+    let Some((h, m)) = t.split_once(':') else {
+        return false;
+    };
     if h.is_empty() || !h.chars().all(|c| c.is_ascii_digit()) || h.len() > 2 {
         return false;
     }
@@ -417,7 +496,10 @@ mod tests {
         assert_eq!(inv.subject.as_deref(), Some("137****1123发起的会议"));
         assert_eq!(inv.organizer.as_deref(), Some("13735881123"));
         assert!(
-            inv.time_text.as_deref().unwrap_or("").starts_with("2026-11-29 21:20"),
+            inv.time_text
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("2026-11-29 21:20"),
             "时间原文要留下来：{:?}",
             inv.time_text
         );
@@ -438,13 +520,19 @@ mod tests {
     fn 只粘一个链接也能认出来() {
         let inv = parse("https://yunshixun.125339.com.cn/share/376285390?xlocation=PROD");
         assert_eq!(inv.client, Client::Yunshixun);
-        assert_eq!(inv.meeting_no.as_deref(), Some("376285390"), "会议号从 /share/ 兜底");
+        assert_eq!(
+            inv.meeting_no.as_deref(),
+            Some("376285390"),
+            "会议号从 /share/ 兜底"
+        );
         assert!(inv.subject.is_none());
     }
 
     #[test]
     fn 腾讯会議带会议号走官方深链() {
-        let inv = parse("腾讯会议\n会议号：123456789\n点击链接入会：https://meeting.tencent.com/dm/AbCdEfGh");
+        let inv = parse(
+            "腾讯会议\n会议号：123456789\n点击链接入会：https://meeting.tencent.com/dm/AbCdEfGh",
+        );
         assert_eq!(inv.client, Client::Tencent);
         assert_eq!(inv.meeting_no.as_deref(), Some("123456789"));
         match inv.launch() {
@@ -507,7 +595,11 @@ mod tests {
 移动云视讯";
         let inv = parse(card);
         assert_eq!(inv.client, Client::Yunshixun);
-        assert_eq!(inv.meeting_no.as_deref(), Some("376285390"), "卡片里的号是空格分组的");
+        assert_eq!(
+            inv.meeting_no.as_deref(),
+            Some("376285390"),
+            "卡片里的号是空格分组的"
+        );
         assert_eq!(inv.subject.as_deref(), Some("137****1123发起的会议"));
         assert!(inv.url.is_none(), "这种卡片里没有链接");
         // 拿到 ysx 真实深链之后，只有号也能直达
@@ -546,7 +638,10 @@ mod tests {
         assert_eq!(inv.meeting_no.as_deref(), Some("896606712"));
         assert_eq!(inv.subject.as_deref(), Some("形而上学预定的会议"));
         let t = inv.time_text.as_deref().unwrap_or("");
-        assert!(t.contains("2026/11/29") && t.contains("21:30-22:00"), "时间两行要合并，实际 {t:?}");
+        assert!(
+            t.contains("2026/11/29") && t.contains("21:30-22:00"),
+            "时间两行要合并，实际 {t:?}"
+        );
     }
 
     /// 第三种格式的手机截图（无「会议号：」键，号独占一行）
@@ -560,7 +655,11 @@ mod tests {
 腾讯会议";
         let inv = parse(shot);
         assert_eq!(inv.client, Client::Tencent);
-        assert_eq!(inv.meeting_no.as_deref(), Some("896606712"), "号独占一行也要认出来");
+        assert_eq!(
+            inv.meeting_no.as_deref(),
+            Some("896606712"),
+            "号独占一行也要认出来"
+        );
         assert_eq!(inv.subject.as_deref(), Some("形而上学预定的会议"));
         let t = inv.time_text.as_deref().unwrap_or("");
         assert!(t.contains("21:30"), "时间区间要留下，实际 {t:?}");
@@ -568,6 +667,41 @@ mod tests {
 
     /// 2026-11-29 22:14 的真实样本：同一套格式，但主题是「快速会议」。
     /// 这条故意不做任何代码改动 —— 用来证明解析器是"抽字段"，不是背样本。
+    #[test]
+    /// 2026-12-03 真实样本：移动会议通知没有「主题」，只有 @所有人 + 时间 + 号 + 链接。
+    /// 正文第一句要能兜底成标题（归档文件名才有意义）。
+    #[test]
+    fn 移动会议通知正文当标题() {
+        let raw = "@所有人
+会议时间：2026-12-03  08:35  (GMT+08:00) 北京、重庆
+移动会议：375744381
+参会链接：https://yunshixun.125339.com.cn/share/375744381?xlocation=PROD
+点击链接，进入H5邀请页面。";
+        let inv = parse(raw);
+        assert_eq!(inv.meeting_no.as_deref(), Some("375744381"));
+        // 这条通知里没有任何正文（只有 @所有人 + 字段 + "点击链接…"），
+        // 所以标题就该是 None —— 由上层用「客户端+会议号」兜底，不硬编造。
+        assert!(
+            inv.subject.is_none(),
+            "不该把字段行当标题：{:?}",
+            inv.subject
+        );
+    }
+
+    /// 有正文的通知（昨天 16:30 那条真实邀请就是）：正文第一句要能当标题。
+    #[test]
+    fn 移动会议通知_有正文时抽取标题() {
+        let raw = "@所有人
+等下四点半开一个短会，跟大家分享一下安保行业的打法以及京东站点合作情况的相关事宜
+会议时间：2026-12-03  16:30  (GMT+08:00) 北京
+移动会议：374574243
+参会链接：https://yunshixun.125339.com.cn/share/374574243?xlocation=PROD";
+        let inv = parse(raw);
+        assert_eq!(inv.meeting_no.as_deref(), Some("374574243"));
+        let subj = inv.subject.expect("正文第一句应被抽成标题");
+        assert!(subj.contains("安保行业"), "抽到的标题不对：{subj}");
+    }
+
     #[test]
     fn 解析移动会议_快速会议变体() {
         let inv = parse(
@@ -583,7 +717,10 @@ mod tests {
         assert_eq!(inv.subject.as_deref(), Some("137****1123发起的快速会议"));
         assert_eq!(inv.organizer.as_deref(), Some("13735881123"));
         assert!(
-            inv.url.as_deref().unwrap_or("").ends_with("/share/371259500?xlocation=PROD"),
+            inv.url
+                .as_deref()
+                .unwrap_or("")
+                .ends_with("/share/371259500?xlocation=PROD"),
             "链接要原样保留：{:?}",
             inv.url
         );

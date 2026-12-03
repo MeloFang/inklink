@@ -85,8 +85,11 @@ fn date_of(p: &Path) -> String {
 
 /// 开始时间（"YYYY-MM-DD HH:MM"）：同样取 wav 修改时间。
 fn started_of(p: &Path) -> String {
+    // 优先创建时间：录音文件在录制期间一直被写，modified 是**结束**时刻；
+    // created 才是"按下开始录"的那一刻（2026-12-03 纪要里「开始：09:36」
+    // 而实际 08:56 开始录的，就是这个坑）。
     let t = std::fs::metadata(p)
-        .and_then(|m| m.modified())
+        .and_then(|m| m.created().or_else(|_| m.modified()))
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() + 8 * 3600)
