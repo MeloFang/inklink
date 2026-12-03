@@ -48,6 +48,9 @@ pub const CMD_TOGGLE_PUNCT: u32 = 2;
 pub const CMD_TOGGLE_THEME: u32 = 3;
 pub const CMD_SETTINGS: u32 = 4;
 pub const CMD_ABOUT: u32 = 5;
+/// 麦克风格二级菜单（2026-12-03）：语音上屏 / 会议录音
+pub const CMD_VOICE_LISTEN: u32 = 20;
+pub const CMD_MEET_RECORD: u32 = 21;
 const CLASS_NAME: &str = "inklink-menu";
 
 /// 菜单弹出循环把它选中的命令放在这里。
@@ -100,12 +103,24 @@ const CHECK_W: i32 = 20;
 const MIN_W: i32 = 132;
 
 #[derive(Clone)]
-struct Item {
-    id: u32,
-    label: String,
-    checked: bool,
-    enabled: bool,
-    separator: bool,
+pub(crate) struct Item {
+    pub id: u32,
+    pub label: String,
+    pub checked: bool,
+    pub enabled: bool,
+    pub separator: bool,
+}
+
+impl Item {
+    pub fn entry(id: u32, label: &str) -> Item {
+        Item {
+            id,
+            label: label.to_string(),
+            checked: false,
+            enabled: true,
+            separator: false,
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -439,8 +454,13 @@ fn ensure_class() {
 
 /// 弹出菜单并阻塞到用户选完。返回命令 ID（0 = 点外面/按 Esc）。
 pub fn popup(owner: HWND, x: i32, y: i32, chinese: bool, punct: bool, dark: bool) -> u32 {
+    popup_items(owner, x, y, dark, build_items(chinese, punct, dark))
+}
+
+/// 通用版：条目由调用方给（麦克风二级菜单用）。
+/// 返回条目的 id；0 = 用户没选（点外面/按 Esc）。
+pub fn popup_items(owner: HWND, x: i32, y: i32, dark: bool, list: Vec<Item>) -> u32 {
     ensure_class();
-    let list = build_items(chinese, punct, dark);
     if let Ok(mut slot) = ITEMS.lock() {
         *slot = list.clone();
     }

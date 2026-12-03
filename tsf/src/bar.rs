@@ -158,9 +158,9 @@ const W_PUNCT: i32 = 34;
 /// AI 三格（翻译/改写/续写）：亮暗切换挪进 ☰ 菜单，这里换成 AI 的快捷入口。
 const W_AI: i32 = 38;
 /// 语音格（M5.1 按住说话上屏）。放在 AI 和录音格之间。
-const W_VOICE: i32 = 34;
+const W_MIC: i32 = 34;
 /// 录音格（线下会议）。
-const W_REC: i32 = 30;
+
 // 没有 ☰ 格：第 1 格品牌标兼菜单入口（2026-12-03 用户要求合并——1 和 7 功能
 // 重复，删 7 让浮条短一截）。
 
@@ -225,7 +225,7 @@ fn scale(v: i32) -> i32 {
 ///
 /// 品牌标和第一格状态之间多留一道竖线（`SEP_W` 宽，两边各 `SEP_GAP`），
 /// 和搜狗浮条一样给"品牌 | 状态"一个视觉分隔。竖线本身不是可点区域。
-fn item_rects() -> [RECT; 6] {
+fn item_rects() -> [RECT; 5] {
     let pad = scale(PAD);
     let gap = scale(GAP);
     let h = scale(ITEM_H);
@@ -235,15 +235,14 @@ fn item_rects() -> [RECT; 6] {
         scale(W_MODE),
         scale(W_PUNCT),
         scale(W_AI),
-        scale(W_VOICE),
-        scale(W_REC),
+        scale(W_MIC),
     ];
     let mut rects = [RECT {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
-    }; 6];
+    }; 5];
     let mut x = pad;
     for (i, w) in widths.iter().enumerate() {
         rects[i] = RECT {
@@ -262,7 +261,7 @@ fn item_rects() -> [RECT; 6] {
 
 /// 浮条本体的大小（不含外圈彩光的边）。
 fn window_size() -> (i32, i32) {
-    let last = item_rects()[5];
+    let last = item_rects()[4];
     let pad = scale(PAD);
     (last.right + pad, last.bottom + pad)
 }
@@ -475,6 +474,42 @@ fn voice_last_line() -> Option<(String, String)> {
         }
     }
     Some((partial, final_t))
+}
+
+/// 点麦克风格：运行中 → 停止对应活动；空闲 → 弹二级菜单选「语音上屏 / 会议录音」。
+///
+/// 菜单复用 ☰ 的自绘菜单设施（`menu::popup_items`），贴着浮条弹。
+/// ☰ 菜单也是在 click handler 里直接弹的（菜单自带消息循环防重入），这里同款。
+fn on_mic_cell(hwnd: HWND) {
+    if voice_running() {
+        stop_voice();
+        flush_voice_text(hwnd, true);
+        crate::log_line("bar: voice stop (mic cell)");
+        redraw(hwnd);
+    } else if recording_on() {
+        // 停止录音：与 toggle_recording 的停止路径一致
+        let stop = rec_stop_file();
+        let on = inklink_local().join("recording.on");
+        let _ = std::fs::write(&stop, b"stop");
+        let _ = std::fs::remove_file(&on);
+        crate::log_line("bar: recording stop (mic cell)");
+        redraw(hwnd);
+    } else {
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetWindowRect(hwnd, &mut wr) };
+        let dark = crate::config::snapshot().dark;
+        let g = glow_pad();
+        let items = vec![
+            crate::menu::Item::entry(crate::menu::CMD_VOICE_LISTEN, "语音上屏（说话出字）"),
+            crate::menu::Item::entry(crate::menu::CMD_MEET_RECORD, "会议录音（录音存档）"),
+        ];
+        let cmd = crate::menu::popup_items(hwnd, wr.left + g, wr.top + g, dark, items);
+        match cmd {
+            crate::menu::CMD_VOICE_LISTEN => toggle_voice(hwnd),
+            crate::menu::CMD_MEET_RECORD => toggle_recording(hwnd),
+            _ => {}
+        }
+    }
 }
 
 /// 点语音格：开麦说话 / 再点收尾上屏。
@@ -2115,36 +2150,32 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
         font,
     );
 
-    // 第五格：语音（M5.1 按住说话上屏）。离线 = 灰色小声波；说话中 = 蓝色声波。
-    // 进程状态靠 `voice.out`（跨进程文件，与 recording.on 同套协议）：
-    //   partial|<文字>  滚动中   final|<文字> 定稿句   gone 优雅退出
+    // 第五格：麦克风（合并格，2026-12-03）。点开弹二级菜单选
+    // 「语音上屏 / 会议录音」；运行中再点 = 停。
+    // 图标状态：灰 = 待命，橙蓝 = 说话上屏中，红 = 会议录音中（右上角同色点）。
     let voice_on = voice_running();
-    PAINTED_VOICE.store(voice_on, Ordering::Relaxed);
-    let cell = rects[4];
-    draw_glyphs_aa(
-        hdc,
-        &cell,
-        &voice_glyphs(&cell, voice_on, dpi_k()),
-        if voice_on { 0x00D2691E } else { pal.dim }, // COLORREF 0x00BBGGRR：橙蓝
-    );
-
-    // 第六格：录音（线下会议）。
     let rec_on = recording_on();
+    PAINTED_VOICE.store(voice_on, Ordering::Relaxed);
     PAINTED_REC.store(rec_on, Ordering::Relaxed);
-    let rec_color = if rec_on { 0x002020E0 } else { pal.dim };
-    let cell = rects[5];
+    let cell = rects[4];
     let cx = (cell.left + cell.right) as f32 / 2.0;
     let cy = (cell.top + cell.bottom) as f32 / 2.0;
-    draw_glyphs_aa(hdc, &cell, &[Glyph::Mic { cx, cy, k: dpi_k() }], rec_color);
-    if rec_on {
-        // 录音中：右上角一个实心点（光靠颜色对色弱用户不够），挪到话筒上方不压笔画
+    let color = if voice_on {
+        0x00D2691E
+    } else if rec_on {
+        0x002020E0
+    } else {
+        pal.dim
+    };
+    draw_glyphs_aa(hdc, &cell, &[Glyph::Mic { cx, cy, k: dpi_k() }], color);
+    if voice_on || rec_on {
         let dot = RECT {
             left: cell.right - scale(8),
             top: cell.top + scale(3),
             right: cell.right - scale(5),
             bottom: cell.top + scale(6),
         };
-        fill_rect(hdc, &dot, 0x002020E0);
+        fill_rect(hdc, &dot, if rec_on { 0x002020E0 } else { 0x00D2691E });
     }
 
     // 状态字盖住整条（AI 处理中 / 失败）。放在 apply_frame 之前：
@@ -2607,10 +2638,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             crate::log_line("bar: AI cell ignored (disabled)");
                         }
                     }
-                    // 语音格：说话上屏（M5.1）。开麦/停都点这里。
-                    4 => toggle_voice(hwnd),
-                    // 录音格：线下会议用麦克风录，再点一次停
-                    5 => toggle_recording(hwnd),
+                    // 麦克风格（合并）：运行中点 = 停；空闲点 = 弹二级菜单
+                    4 => on_mic_cell(hwnd),
                     _ => {}
                 }
             }
@@ -4714,7 +4743,7 @@ mod tests {
     #[test]
     fn 窗口尺寸等于最后一格右边加内边距() {
         let (w, h) = window_size();
-        let last = item_rects()[5];
+        let last = item_rects()[4];
         let pad = scale(PAD);
         assert_eq!(w, last.right + pad);
         assert_eq!(h, last.bottom + pad);
@@ -4729,7 +4758,7 @@ mod tests {
             assert_eq!(hit_test(cx, cy), i as i32, "第 {i} 格左上角内侧");
         }
         assert_eq!(hit_test(-5, -5), -1, "负坐标不该命中");
-        let last = rects[5];
+        let last = rects[4];
         assert_eq!(
             hit_test(last.right + 5, last.top + 1),
             -1,
