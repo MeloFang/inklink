@@ -161,7 +161,8 @@ const W_AI: i32 = 38;
 const W_VOICE: i32 = 34;
 /// 录音格（线下会议）。
 const W_REC: i32 = 30;
-const W_MENU: i32 = 30;
+// 没有 ☰ 格：第 1 格品牌标兼菜单入口（2026-12-03 用户要求合并——1 和 7 功能
+// 重复，删 7 让浮条短一截）。
 
 // COLORREF 是 0x00BBGGRR（低字节是红）
 /// 浮条的一套配色。浅色/暗色只差这张表，形状与排版完全一样。
@@ -224,7 +225,7 @@ fn scale(v: i32) -> i32 {
 ///
 /// 品牌标和第一格状态之间多留一道竖线（`SEP_W` 宽，两边各 `SEP_GAP`），
 /// 和搜狗浮条一样给"品牌 | 状态"一个视觉分隔。竖线本身不是可点区域。
-fn item_rects() -> [RECT; 7] {
+fn item_rects() -> [RECT; 6] {
     let pad = scale(PAD);
     let gap = scale(GAP);
     let h = scale(ITEM_H);
@@ -236,14 +237,13 @@ fn item_rects() -> [RECT; 7] {
         scale(W_AI),
         scale(W_VOICE),
         scale(W_REC),
-        scale(W_MENU),
     ];
     let mut rects = [RECT {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
-    }; 7];
+    }; 6];
     let mut x = pad;
     for (i, w) in widths.iter().enumerate() {
         rects[i] = RECT {
@@ -262,7 +262,7 @@ fn item_rects() -> [RECT; 7] {
 
 /// 浮条本体的大小（不含外圈彩光的边）。
 fn window_size() -> (i32, i32) {
-    let last = item_rects()[6];
+    let last = item_rects()[5];
     let pad = scale(PAD);
     (last.right + pad, last.bottom + pad)
 }
@@ -2147,9 +2147,6 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
         fill_rect(hdc, &dot, 0x002020E0);
     }
 
-    // 第七格：菜单。
-    draw_menu_glyph(hdc, &rects[6], pal.text);
-
     // 状态字盖住整条（AI 处理中 / 失败）。放在 apply_frame 之前：
     // 圆角外的那几个像素必须保持透明，否则窗口会露出方形底。
     if let Some(text) = status_text() {
@@ -2596,8 +2593,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 crate::state::write_pos(x, y);
             } else {
                 match pressed {
-                    // 品牌标 / 最右格：等同点 ☰（投递到队列，不在这里直接弹）
-                    0 | 6 => {
+                    // 品牌标 = 菜单入口（☰ 格已删，2026-12-03）
+                    0 => {
                         PostMessageW(hwnd, WM_OPEN_MENU, 0, 0);
                     }
                     1 => toggle_mode(hwnd),
@@ -4717,7 +4714,7 @@ mod tests {
     #[test]
     fn 窗口尺寸等于最后一格右边加内边距() {
         let (w, h) = window_size();
-        let last = item_rects()[6];
+        let last = item_rects()[5];
         let pad = scale(PAD);
         assert_eq!(w, last.right + pad);
         assert_eq!(h, last.bottom + pad);
@@ -4732,7 +4729,7 @@ mod tests {
             assert_eq!(hit_test(cx, cy), i as i32, "第 {i} 格左上角内侧");
         }
         assert_eq!(hit_test(-5, -5), -1, "负坐标不该命中");
-        let last = rects[6];
+        let last = rects[5];
         assert_eq!(
             hit_test(last.right + 5, last.top + 1),
             -1,
