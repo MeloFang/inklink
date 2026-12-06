@@ -16,12 +16,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, CreateFontW, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
     DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, TRANSPARENT,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetForegroundWindow, HWND_TOPMOST, IsWindowVisible, KillTimer,
-    MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetTimer,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, GetWindowRect,
+    HWND_TOPMOST, IsWindowVisible, KillTimer, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetTimer, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::{Canvas, coverage, round_rect_sdf};
@@ -47,11 +49,64 @@ const ITEM_H: i32 = 28;
 const RADIUS: i32 = 8;
 /// 不点它就自己消失（毫秒）
 const LIFETIME_MS: u32 = 4000;
+/// 轮询间隔：用来实现"点外面就关掉"和到点自动消失。
+/// 100ms 足够跟手，又不会让宿主进程有可感负载（定时器本来就在跑）。
+const TICK_MS: u32 = 100;
 const TIMER_ID: usize = 0x11;
+/// 这次显示的时刻（毫秒，GetTickCount64）。用来判到点该消失。
+static SHOWN_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 上一次看到的左键状态。只在"从没按到按下"的那一下判断，
+/// 否则按住拖动时每一帧都在判断、鼠标划过别的窗口就把自己关了。
+static LBUTTON_WAS_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn scale(v: i32) -> i32 {
     let k = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
     (v as f32 * k).round() as i32
+}
+
+/// 联想条该自己关掉吗？纯函数，可单测。
+///
+/// 三个条件任一成立就关：
+///   1. 到点了（`LIFETIME_MS`）
+///   2. 鼠标左键**刚按下**，而且光标不在联想条窗口里（点外面 = 关掉）
+///   3. 前台窗口已经不是本进程（用户切走了）
+///
+/// 只看"刚按下"（`was_down = false` → 现在 down）的原因：按住拖动时
+/// 每帧都判断会把条子随手一拖就关掉。
+fn should_self_dismiss(
+    elapsed_ms: u64,
+    cursor_inside: bool,
+    lbutton_down: bool,
+    lbutton_was_down: bool,
+    same_process_foreground: bool,
+) -> bool {
+    if elapsed_ms >= LIFETIME_MS as u64 {
+        return true;
+    }
+    if !same_process_foreground {
+        return true;
+    }
+    let fresh_click = lbutton_down && !lbutton_was_down;
+    fresh_click && !cursor_inside
+}
+
+/// 单调毫秒时钟（不受系统时间调整影响）。
+fn tick_now() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
+/// 光标是不是落在联想条窗口里（含外圈发光边——那里点一下也算"点条子"，
+/// 不然手稍微抖一下就误关）。
+unsafe fn cursor_inside_window(hwnd: HWND) -> bool {
+    let mut pt = POINT { x: 0, y: 0 };
+    if GetCursorPos(&mut pt) == 0 {
+        return false;
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rc) == 0 {
+        return false;
+    }
+    pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -164,6 +219,8 @@ pub fn hide() {
     TIPS.lock().unwrap_or_else(|p| p.into_inner()).clear();
     *SOURCE.lock().unwrap_or_else(|p| p.into_inner()) = None;
     HOVER.store(-1, Ordering::SeqCst);
+    SHOWN_AT.store(0, Ordering::SeqCst);
+    LBUTTON_WAS_DOWN.store(false, Ordering::SeqCst);
 }
 
 /// 光标下面弹一条联想。`caret` 是 `(x, 顶边, 底边)`，和候选窗同一套坐标。
@@ -193,7 +250,10 @@ pub fn show(tips: &[String], caret: (i32, i32, i32), from: &str) {
         }
         ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
         KillTimer(hwnd as HWND, TIMER_ID);
-        SetTimer(hwnd as HWND, TIMER_ID, LIFETIME_MS, None);
+        // 记下这次显示的起点，定时器改成短间隔轮询（判断点外面/到点）
+        SHOWN_AT.store(tick_now(), Ordering::SeqCst);
+        LBUTTON_WAS_DOWN.store(false, Ordering::SeqCst);
+        SetTimer(hwnd as HWND, TIMER_ID, TICK_MS, None);
     }
     crate::log_line(&format!("hint: show {} tips", tips.len()));
 }
@@ -405,7 +465,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ERASEBKGND => 1,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_TIMER => {
-            hide();
+            // 每 TICK_MS 来一次：到点、点外面、切走都关掉（见 should_self_dismiss）。
+            let shown = SHOWN_AT.load(Ordering::SeqCst);
+            let now = tick_now();
+            let elapsed = now.saturating_sub(shown);
+            let was_down = LBUTTON_WAS_DOWN.load(Ordering::SeqCst);
+            let down = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
+            LBUTTON_WAS_DOWN.store(down, Ordering::SeqCst);
+            let inside = unsafe { cursor_inside_window(hwnd) };
+            let same_proc = unsafe { foreground_is_self() };
+            if should_self_dismiss(elapsed, inside, down, was_down, same_proc) {
+                hide();
+            } else {
+                // 还没到点：继续轮询（SetTimer 是一次性语义，这里重设保持节奏）
+                SetTimer(hwnd, TIMER_ID, TICK_MS, None);
+            }
             0
         }
         WM_LBUTTONDOWN => {
@@ -448,4 +522,20 @@ pub fn foreground_is_self() -> bool {
     let mut pid = 0u32;
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, &mut pid) };
     pid == unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 点外面就自己关掉() {
+        let life = LIFETIME_MS as u64;
+        assert!(should_self_dismiss(100, false, true, false, true));
+        assert!(!should_self_dismiss(100, true, true, false, true));
+        assert!(!should_self_dismiss(100, false, true, true, true));
+        assert!(!should_self_dismiss(100, false, false, false, true));
+        assert!(should_self_dismiss(life, true, false, false, true));
+        assert!(should_self_dismiss(50, true, false, false, false));
+    }
 }
