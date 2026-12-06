@@ -620,6 +620,18 @@ static LAST_BACKSPACE: Mutex<Option<(isize, i32)>> = Mutex::new(None);
 ///
 /// 抽成纯函数：`OnTestKeyDown` 和 `OnKeyDown` 两处必须用同一个判断，
 /// 否则会出现"认领了但没处理"（数字被吃掉）或者"没认领但想处理"（数字进了文档）。
+/// 联想条开着时按 Esc 算不算"关掉联想条"。
+///
+/// 为什么需要它：联想条用 1/2/3 选词，用户想**打数字**时就得先让联想条消失，
+/// 否则 1/2/3 会被当成选词（2026-12-06 用户要求：给个 Esc 退出）。
+///
+/// 只在"没在拼写 + 联想条可见"时成立：拼写中按 Esc 是取消输入（原有语义），
+/// 联想条没开时 Esc 照旧留给宿主（Excel 取消单元格编辑、关闭对话框都要它）。
+fn hint_esc_dismiss(vk: u32, composing: bool, hint_visible: bool) -> bool {
+    const VK_ESCAPE: u32 = 0x1B;
+    vk == VK_ESCAPE && !composing && hint_visible
+}
+
 fn hint_pick_index(vk: u32) -> Option<usize> {
     match vk {
         0x31 => Some(0),
@@ -1673,12 +1685,16 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         // 必须连着 `is_visible()` 一起判：只判"有没有词"的话，窗口刚自己收起、
         // 词表还没清干净的那一下会把数字吃掉（或者反过来把词插进文档）。
         let hint_digit = !composing && hint::is_visible() && hint_pick_index(vk).is_some();
+        // 联想条开着时 Esc = 关掉它（否则用户想打数字得先等它自己消失）。
+        // 与 hint_digit 同理：必须在这里认领，宿主才肯把 OnKeyDown 给我们。
+        let hint_esc = hint_esc_dismiss(vk, composing, hint::is_visible());
         // 左右键在联想条里翻；空格只在用户已经用左右键进去之后才认领（否则会吃掉正常空格）
         // 日志里带上 hotkey：以后谁再遇到"快捷键被吃成拼音"，
         // 一眼就能看出是"没识别到修饰键"还是"识别到了但别处认领了"。
         let hotkey = ctrl_alt_win_held();
         let claim = self.can_compose(pic.as_ref())
             && (hint_digit
+                || hint_esc
                 || ((should_claim(vk, composing, shift_held(), caps_on(), !chinese_mode)
                     && !(punct_passthrough && is_punct_key(vk, shift_held())))
                     || (undo && vk == VK_BACK)));
@@ -1755,6 +1771,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
         if !composable {
             return Ok(BOOL(0));
+        }
+
+        // ── Esc 关联想条（先于数字选择）──
+        // 联想条开着时 1/2/3 被当成选词，用户想打数字就得先关掉它。
+        // 这里立刻收起来并吞掉这个 Esc（不再传给宿主），下一次按键就正常进文档。
+        if hint_esc_dismiss(vk, self.is_composing(), hint::is_visible()) {
+            hint::hide();
+            log_line("hint dismissed by esc");
+            return Ok(BOOL(1));
         }
 
         // ── 联想条的数字选择（1/2/3）──
@@ -4483,6 +4508,26 @@ mod punct_claim_tests {
     }
 
     #[test]
+    /// 2026-12-06 用户要求：联想条开着时按 Esc 就关掉它，之后能正常打数字
+    /// （否则 1/2/3 一直被当成"选第几个联想词"）。
+    #[test]
+    fn 联想条开着时_esc_才算关闭() {
+        const ESC: u32 = 0x1B;
+        assert!(
+            hint_esc_dismiss(ESC, false, true),
+            "空闲+联想条可见：该由我们接管"
+        );
+        assert!(
+            !hint_esc_dismiss(ESC, false, false),
+            "联想条没开：Esc 必须留给宿主"
+        );
+        assert!(
+            !hint_esc_dismiss(ESC, true, true),
+            "拼写中按 Esc 是取消输入，另算"
+        );
+        assert!(!hint_esc_dismiss(0x31, false, true), "数字 1 不是 Esc");
+    }
+
     fn 空闲时功能键仍不认领() {
         assert!(!should_claim(VK_TAB_KEY, false, false, false, false));
         assert!(!should_claim(VK_SHIFT_KEY, false, false, false, false));
