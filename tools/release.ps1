@@ -101,23 +101,47 @@ if (Test-Path $voiceExe) {
     $ErrorActionPreference = $prevEap2
     if (Test-Path $voiceExe) {
         Copy-Item $voiceExe (Join-Path $files 'inklink-voice.exe') -Force
-        $shDir = Join-Path $root 'voice\target\release'
+        # 运行库：先进仓库里那份（voice\vendor\win-x64），再回退到构建目录。
+        # 2.2.33 的教训：以前这里是"有就拷、没有就算了"，于是发出去一个
+        # 有 voice.exe 却没有运行库的包 —— 用户点语音只会看到"加载不了 sherpa"。
+        # 现在缺一个就直接停，宁可这次不发。
+        $vendored = Join-Path $root 'voice\vendor\win-x64'
+        $shDir    = Join-Path $root 'voice\target\release'
         foreach ($d in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
-            if (Test-Path (Join-Path $shDir $d)) { Copy-Item (Join-Path $shDir $d) (Join-Path $files $d) -Force }
+            $from = $null
+            foreach ($cand in @((Join-Path $vendored $d), (Join-Path $shDir $d))) {
+                if (Test-Path $cand) { $from = $cand; break }
+            }
+            if (-not $from) {
+                throw "缺语音运行库 $d —— voice\vendor\win-x64\ 里应该有（见那个目录的 README）。没有就不许出包。"
+            }
+            Copy-Item $from (Join-Path $files $d) -Force
         }
         # 模型：大模型不进包（ADR-0011），用户首次点「转写」时由设置窗「语音」页下载。
         # 唯一例外是 silero_vad.onnx（632 KB）：没有它引擎要退化成定长切段，
         # 而它小到塞进包里毫无压力，还能让"没网也能转写"成立。
+        # CI 上没有 C:\dsh\work\models，所以本地找不到就去镜像取。
         $vadSrc = 'C:\dsh\work\models\sherpa\sensevoice\silero_vad.onnx'
-        if (Test-Path $vadSrc) {
+        if (-not (Test-Path $vadSrc)) { $vadSrc = Join-Path $root 'vendor\downloads\silero_vad.onnx' }
+        if (-not (Test-Path $vadSrc)) {
+            Write-Host '  本地没有 silero_vad.onnx，从 hf-mirror 取（632 KB）...' -ForegroundColor Yellow
+            New-Item -ItemType Directory -Force (Join-Path $root 'vendor\downloads') | Out-Null
+            & curl.exe -sSL -m 120 -C - -o $vadSrc 'https://hf-mirror.com/csukuangfj/vad/resolve/main/silero_vad.onnx'
+            $vadSize = if (Test-Path $vadSrc) { (Get-Item $vadSrc).Length } else { 0 }
+            if ($vadSize -lt 100KB) {
+                if (Test-Path $vadSrc) { Remove-Item $vadSrc -Force }
+                $vadSrc = $null
+            }
+        }
+        if ($vadSrc -and (Test-Path $vadSrc)) {
             New-Item -ItemType Directory -Force (Join-Path $files 'models') | Out-Null
             Copy-Item $vadSrc (Join-Path $files 'models\silero_vad.onnx') -Force
             Write-Host '  silero_vad.onnx（632 KB）已进 payload' -ForegroundColor Green
         } else {
-            Write-Host '  注意：本地没有 silero_vad.onnx，包里不带 VAD（转写会退化成定长切段）' -ForegroundColor Yellow
+            Write-Host '  注意：取不到 silero_vad.onnx，包里不带 VAD（转写会退化成定长切段）' -ForegroundColor Yellow
         }
         $voiceReady = $true
-        Write-Host '  voice.exe + sherpa DLL 已进 payload' -ForegroundColor Green
+        Write-Host '  voice.exe + 运行库 已进 payload' -ForegroundColor Green
     }
 } else {
     Write-Host '  警告：voice.exe 没构建出来，语音功能不进包' -ForegroundColor Yellow
@@ -220,6 +244,18 @@ Write-Host "  校验清单: $sums"
 
 # ── 5c. 单文件安装器 ────────────────────────────────────────────
 # 做法：编一个"只有解包 + 写注册表"的小 exe（installer\setup），
+# ── 载荷完整性检查（2.2.33 的教训：静默跳过 = 发一个坏包）──────
+$must = @(
+    'inklink_tsf.dll', 'inklink_tsf32.dll', 'rime-server.exe', 'rime.dll',
+    'inklink-settings.exe', 'inklink-warm.exe',
+    'inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll'
+)
+$missing = @($must | Where-Object { -not (Test-Path (Join-Path $files $_)) })
+if ($missing.Count -gt 0) {
+    throw ("发布包缺关键文件：" + ($missing -join ', ') + " —— 不许出包")
+}
+Write-Host '  载荷完整性 OK（含语音 exe 与运行库）' -ForegroundColor Green
+
 # 把 files\ 下的所有文件打成自定义档案追加到它末尾。
 # 这样发布出去的就是一个 PE——SignTool 能签，SmartScreen 认得，用户也只下一个文件。
 # 格式（与 installer\setup\src\main.rs 的 read_payload 一一对应）：

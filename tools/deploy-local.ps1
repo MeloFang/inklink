@@ -117,10 +117,13 @@ foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1', 'm
 $voiceExe = Join-Path $root 'voice\target\release\inklink-voice.exe'
 if (Test-Path $voiceExe) {
     Copy-Item $voiceExe (Join-Path $PF 'inklink-voice.exe') -Force
+    # 运行库优先用仓库里那份（voice\vendor\win-x64），再回退到构建目录
+    $vendored = Join-Path $root 'voice\vendor\win-x64'
     $shSrc = Join-Path $root 'voice\target\release'
     foreach ($d in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
-        $src = Join-Path $shSrc $d
-        if (Test-Path $src) { Copy-Item $src (Join-Path $PF $d) -Force }
+        foreach ($cand in @((Join-Path $vendored $d), (Join-Path $shSrc $d))) {
+            if (Test-Path $cand) { Copy-Item $cand (Join-Path $PF $d) -Force; break }
+        }
     }
     # 模型目录：从开发机模型库拷 sensevoice 三件套 + 标点（有则拷）
     # 模型布局必须与 voice.exe/settings 的解析一致：models\ 下**直接**放
