@@ -6,6 +6,8 @@
 //! 用法：
 //!   inklink-voice.exe transcribe <wav> [--model-dir D:\models\sherpa\sensevoice]
 //!                                [--threads N] [--json]
+//!   inklink-voice.exe fetch-model <dictation|meeting|all> [--dest 目录] [--mirror 镜像]
+//!   inklink-voice.exe check-model [--dest 目录]
 //!   inklink-voice.exe --version
 //!
 //! transcribe 输出（人类可读）：
@@ -19,6 +21,8 @@ mod audio;
 mod engine;
 mod ffi;
 mod mic;
+mod models;
+mod net;
 mod stream;
 
 use std::io::Write;
@@ -38,6 +42,87 @@ fn main() {
     match args.first().map(|s| s.as_str()) {
         Some("--version") => {
             println!("inklink-voice {VERSION}");
+        }
+        Some("fetch-model") => {
+            // 模型下载器（设置窗「语音」页 / 安装器调用）：
+            //   inklink-voice.exe fetch-model meeting [--dest D] [--mirror URL]
+            // 退出码 3 = 有档位没下成（设置窗按状态文件显示原因）。
+            let mut key: Option<String> = None;
+            let mut dest = models::dest_root();
+            let mut mirror: Option<String> = None;
+            let mut status: Option<PathBuf> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--dest" if i + 1 < args.len() => {
+                        dest = PathBuf::from(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--mirror" if i + 1 < args.len() => {
+                        mirror = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--status" if i + 1 < args.len() => {
+                        status = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    s if !s.starts_with("--") && key.is_none() => {
+                        key = Some(s.to_string());
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let keys: Vec<&str> = match key.as_deref() {
+                Some("all") => models::TIERS.iter().map(|t| t.key).collect(),
+                Some(k) if models::tier(k).is_some() => vec![k],
+                _ => {
+                    eprintln!(
+                        "voice: 用法 inklink-voice.exe fetch-model <dictation|meeting|all> [--dest 目录] [--mirror 镜像] [--status 进度文件]"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let mut failed = false;
+            for k in keys {
+                let t = match models::tier(k) {
+                    Some(t) => t,
+                    None => continue,
+                };
+                println!("{} → {}", t.title, models::tier_dir(t, &dest).display());
+                match models::fetch(t, &dest, mirror.as_deref(), status.as_deref(), true) {
+                    Ok(()) => println!("  就绪"),
+                    Err(e) => {
+                        eprintln!("voice: {e}");
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                std::process::exit(3);
+            }
+        }
+        Some("check-model") => {
+            // 就绪检查（设置窗打开「语音」页时调）：每个档位一行机器可读结果
+            //   ready|<档位>|<已有字节>
+            //   missing|<档位>|<缺的文件,用逗号隔开>
+            let mut dest = models::dest_root();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--dest" && i + 1 < args.len() {
+                    dest = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            for t in models::TIERS {
+                if models::is_ready(t, &dest) {
+                    println!("ready|{}|{}", t.key, models::have_bytes(t, &dest));
+                } else {
+                    println!("missing|{}|{}", t.key, models::lacking(t, &dest).join(","));
+                }
+            }
         }
         Some("--selftest-vad") => {
             // 分步自检：VAD 切段（不碰识别器）——定位崩溃用

@@ -134,7 +134,7 @@ mod tests {
     fn 单声道原样() {
         // 1 秒 440Hz @16k，读回来长度应该没变
         let x: Vec<f32> = (0..16000)
-            .map(|i| (440.0 * 2.0 * PI * i as f32 / 16000.0).sin())
+            .map(|i| (440.0 * 2.0 * std::f32::consts::PI * i as f32 / 16000.0).sin())
             .collect();
         let y = resample(x, 16000, 16000);
         assert_eq!(y.len(), 16000);
@@ -144,7 +144,7 @@ mod tests {
     fn 四四一千降到十六千() {
         // 44100 → 16000：10 秒应得 ~3628 样本（10 * 16000/44.1）
         let x: Vec<f32> = (0..44100 * 10)
-            .map(|i| (440.0 * 2.0 * PI * i as f32 / 44100.0).sin())
+            .map(|i| (440.0 * 2.0 * std::f32::consts::PI * i as f32 / 44100.0).sin())
             .collect();
         let y = resample(x, 44100, 16000);
         assert!((y.len() as i64 - 16000 * 10).abs() < 60, "长度 {}", y.len());
