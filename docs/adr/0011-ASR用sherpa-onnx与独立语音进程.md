@@ -158,3 +158,34 @@ python.exe / powershell.exe / 旧 settings.exe 都在白名单内（同一目录
 - 需要新写 `inklink-voice.exe`（Rust + sherpa-onnx C API 薄封装）：流式（麦克风）+ 离线
   （wav）两种模式，命名管道协议沿用"先 Peek 再读、全带超时"的老规矩。
 - 打样脚本 `tools/probe-asr-sherpa.py` / `tools/compare-asr.py` 留作回归工具，**不进发布物**。
+
+## 补记（2026-12-13）：模型下载器上线，两处结论修正
+
+**① 「首装零下载」改成「首装零门槛」**
+
+原文把「模型不打进安装包」和「首装零下载」并列，其实后者做不到：包里的 exe 没有模型就
+什么也干不成。现在补上的是下载器，不是把模型塞回包里：
+
+- `inklink-voice.exe fetch-model <dictation|meeting|all>`：WinHTTP + Range 断点续传 +
+  写死的字节数校验，落到 `%LOCALAPPDATA%\inklink\models\<档位>`（也就是
+  `default_model_dir()` / `mic_model_dir()` 查的第一顺位）。
+- `inklink-voice.exe check-model`：每档一行 `ready|…` / `missing|…`，设置窗「语音」页拿它
+  画状态。检查**同时认安装目录** `models\`（本机部署就是这么装的），否则会显示「未下载」。
+- 设置窗「语音」页 = 两个档位各一行状态 + 下载按钮 + 进度行（读 `model.status`）。
+- 下载跑在独立进程里：关掉设置窗下载继续 —— 这正是 ADR-0006 那条「重活不进程内」的延伸。
+
+**② 「还没有标点」这条可以不补**
+
+`sherpa-onnx SenseVoice` 的**识别结果自带标点**（本机实测转写稿逗号句号齐全），
+所以不必再接 `OfflinePunctuation`/`ct-punc`：那只是多下几十 MB、多一条崩溃路径。
+`engine.rs` 里仍保留「有 `punctuation/model.onnx` 就用」的分支（老机器可能已经装了），
+但不进下载清单。
+
+**③ VAD 从「必需」降为「可选」**
+
+`silero_vad.onnx` 只有 632 KB，可它一旦缺，原来 `Engine::new` 直接报错、整条转写链不可用 ——
+在「模型一个个下」的世界里这等于「点了没反应」。现在缺它就退化成定长 18 秒切段
+（`split_fixed`，跳过低于 −55 dBFS 的块），转写照出、只在块边界处略差；
+有安装目录里的现成文件时直接复制过来，不花流量。
+
+实测同一段 28.3 s 语音：有 VAD 切成 5 段、无 VAD 切成 2 段，**都是 107 字、内容一致**。
