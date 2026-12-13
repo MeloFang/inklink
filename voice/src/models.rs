@@ -356,16 +356,14 @@ pub fn fetch(
 }
 
 fn short_host(u: &str) -> &str {
-    u.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(u)
+    u.split("//")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or(u)
 }
 
 /// 保证 VAD 在位：先把安装目录里的现成文件复制过来（不花流量），没有再下载。
-fn ensure_vad(
-    dir: &Path,
-    st: &mut Status,
-    bases: &[String],
-    verbose: bool,
-) -> Result<(), String> {
+fn ensure_vad(dir: &Path, st: &mut Status, bases: &[String], verbose: bool) -> Result<(), String> {
     let dst = dir.join(VAD_NAME);
     if std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0) >= VAD_MIN {
         return Ok(());
@@ -391,7 +389,14 @@ fn ensure_vad(
         let url = format!("{base}{VAD_PATH}");
         st.put("downloading", VAD_NAME, 0, VAD_SIZE, "", true);
         let mut progress = |done: u64, total: Option<u64>| {
-            st.put("downloading", VAD_NAME, done, total.unwrap_or(VAD_SIZE), "", false);
+            st.put(
+                "downloading",
+                VAD_NAME,
+                done,
+                total.unwrap_or(VAD_SIZE),
+                "",
+                false,
+            );
         };
         match net::download(&url, &dst, Some(VAD_SIZE), &mut progress) {
             Ok(n) => {

@@ -57,7 +57,10 @@ impl Drop for Handle {
 }
 
 fn last_os_error(what: &str) -> String {
-    format!("{what} 失败（Win32 错误 {}）", std::io::Error::last_os_error())
+    format!(
+        "{what} 失败（Win32 错误 {}）",
+        std::io::Error::last_os_error()
+    )
 }
 
 /// 拆 URL。只支持 http / https，够用了——模型只在这两个协议上。

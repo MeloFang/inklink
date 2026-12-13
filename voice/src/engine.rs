@@ -58,7 +58,10 @@ impl Engine {
         // 少一个 632 KB 的 VAD 就整条转写链不可用，等于「点了没反应」。
         // 缺了就退化成定长切段（split_fixed），转写照样出，接缝处略差。
         let vad = if !has_vad {
-            eprintln!("voice: 没有 silero_vad.onnx，退化成定长切段（{}）", model_dir.display());
+            eprintln!(
+                "voice: 没有 silero_vad.onnx，退化成定长切段（{}）",
+                model_dir.display()
+            );
             None
         } else {
             let svc = ffi::SileroVadModelConfig {
@@ -296,9 +299,7 @@ mod tests {
 
     fn tone(secs: f32, amp: f32) -> Vec<f32> {
         let n = (secs * 16000.0) as usize;
-        (0..n)
-            .map(|i| amp * (i as f32 * 0.05).sin())
-            .collect()
+        (0..n).map(|i| amp * (i as f32 * 0.05).sin()).collect()
     }
 
     #[test]
