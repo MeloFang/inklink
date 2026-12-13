@@ -927,9 +927,17 @@ M2 之后是 M3（AI 实体）。
 **现象**：v2.2.33 的 Release 是 CI 打的，`inklink-2.2.33.zip` 只有 15.78 MB，比本机打的
 24.59 MB 小了一圈 —— 少的正好是 `sherpa-onnx-c-api.dll`（4.6 MB）+ `onnxruntime.dll`（17 MB）。
 
-**根因**：这两个 DLL 走 `.gitignore`、不在仓库里，只在开发机的 `voice\target\release\` 躺着；
-`release.ps1` 当初写的是「有就拷、没有就算了」，CI 上自然没有 → 打出一个**有
-`inklink-voice.exe`、没有运行库**的包。用户点语音只会看到"加载不了 sherpa"。
+**根因（两层，第二层才是致命的）**：
+
+1. 这两个 DLL 走 `.gitignore`、不在仓库里，只在开发机的 `voice\target\release\` 躺着；
+   `release.ps1` 写的是「有就拷、没有就算了」，少了也不吭声。
+2. **更致命的是引导 bug**：`release.ps1` 里连 `cargo build voice` 都被包在
+   `if (Test-Path $voiceExe) { ... }` 里 —— 干净机器上 exe 本来就不存在，构建永远不执行，
+   于是 `inklink-voice.exe` 压根没被生产过。`inklink-meeting.exe` 同理（「解析并入会」
+   在发布包里一直是缺的）。
+
+复现证据：清空本机 `voice\target\release` 后重跑 `release.ps1`，包就是 15.88 MB ——
+和 CI 那个 15.78 MB 一个量级，缺的正是 voice.exe + 两个 DLL + VAD。
 
 **修法**（2.2.34）：
 
@@ -940,6 +948,10 @@ M2 之后是 M3（AI 实体）。
 4. `silero_vad.onnx` 本地没有时从 hf-mirror 取（632 KB），CI 上也能带上 VAD。
 5. `tools/fetch-sherpa.ps1` 作为将来换版本的备用脚本，`-Version` 强制显式传（不敢给默认值：
    手上这份二进制里有 `1.12.15` 与 `1.12.30` 两种版本痕迹，没能最终确认 tag）。
+6. **构建改成无条件执行**：voice 与 meeting 的 `cargo build` 从 `if (Test-Path exe)` 里搬出来，
+   失败时把 cargo 日志尾巴打出来并中止；`silero_vad.onnx`（632 KB）也纳入仓库
+   （`voice\vendor\silero_vad.onnx`），CI 不再需要联网取它。
+7. 完整性清单加上 `inklink-meeting.exe` 与四个会议脚本。
 
 **没做**：v2.2.33 那个坏包**没法就地修**（本机没有 GitHub 写权限的 token，Release 资产改不了）。
 它的语音功能会加载失败；有 token 后可以补传本机打好的完整包，或者直接用 2.2.34 覆盖。

@@ -92,14 +92,26 @@ Copy-Item (Join-Path $root 'installer\pinyin.tsv') (Join-Path $files 'pinyin.tsv
 # 语音套件（M5.2）：voice.exe + sherpa 运行时 + 模型（不进 git，从部署目录取）
 $voiceExe = Join-Path $root 'voice\target\release\inklink-voice.exe'
 $voiceReady = $false
-if (Test-Path $voiceExe) {
-    # cargo 走 stderr 的坑见 2.2.27 修复：切换 ErrorActionPreference
-    $prevEap2 = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & cargo build --release --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $env:TEMP\inklink-voice-cargo.log
-    if ($LASTEXITCODE -ne 0) { & cargo build --release --offline --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $env:TEMP\inklink-voice-cargo.log }
-    $ErrorActionPreference = $prevEap2
-    if (Test-Path $voiceExe) {
+# 构建必须无条件跑。2.2.33 的 CI 包没有语音，根因就是这段以前整体包在
+# `if (Test-Path $voiceExe)` 里 —— 干净机器上 exe 本来就不存在，构建永远不执行，
+# 于是打出一个"什么都没有"的包（HANDOFF 十四）。
+$voiceLog = Join-Path $env:TEMP 'inklink-voice-cargo.log'
+$prevEap2 = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& cargo build --release --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $voiceLog
+$voiceExit = $LASTEXITCODE
+if ($voiceExit -ne 0) {
+    & cargo build --release --offline --manifest-path (Join-Path $root 'voice\Cargo.toml') *> $voiceLog
+    $voiceExit = $LASTEXITCODE
+}
+$ErrorActionPreference = $prevEap2
+if (-not (Test-Path $voiceExe)) {
+    if (Test-Path $voiceLog) { Get-Content $voiceLog -Tail 15 | ForEach-Object { Write-Host "    $_" } }
+    throw "voice.exe 没构建出来（cargo exit $voiceExit；日志 $voiceLog）"
+}
+Write-Host '  voice.exe 已构建' -ForegroundColor DarkGray
+# 拷进 payload（构建已在上方保证成功，这里不再判空；用 if ($true) 只是为了保留块结构）
+if ($true) {
         Copy-Item $voiceExe (Join-Path $files 'inklink-voice.exe') -Force
         # 运行库：先进仓库里那份（voice\vendor\win-x64），再回退到构建目录。
         # 2.2.33 的教训：以前这里是"有就拷、没有就算了"，于是发出去一个
@@ -121,7 +133,9 @@ if (Test-Path $voiceExe) {
         # 唯一例外是 silero_vad.onnx（632 KB）：没有它引擎要退化成定长切段，
         # 而它小到塞进包里毫无压力，还能让"没网也能转写"成立。
         # CI 上没有 C:\dsh\work\models，所以本地找不到就去镜像取。
+        # 顺序：开发机模型库 → 仓库自带的（CI 走这条，不碰网络）→ 本地缓存 → 镜像
         $vadSrc = 'C:\dsh\work\models\sherpa\sensevoice\silero_vad.onnx'
+        if (-not (Test-Path $vadSrc)) { $vadSrc = Join-Path $root 'voice\vendor\silero_vad.onnx' }
         if (-not (Test-Path $vadSrc)) { $vadSrc = Join-Path $root 'vendor\downloads\silero_vad.onnx' }
         if (-not (Test-Path $vadSrc)) {
             Write-Host '  本地没有 silero_vad.onnx，从 hf-mirror 取（632 KB）...' -ForegroundColor Yellow
@@ -143,9 +157,6 @@ if (Test-Path $voiceExe) {
         $voiceReady = $true
         Write-Host '  voice.exe + 运行库 已进 payload' -ForegroundColor Green
     }
-} else {
-    Write-Host '  警告：voice.exe 没构建出来，语音功能不进包' -ForegroundColor Yellow
-}
 
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe（先跑 tools\deploy-local.ps1 或 cargo build -p inklink-settings --release）" }
@@ -170,7 +181,20 @@ Copy-Item $warmExe (Join-Path $files 'inklink-warm.exe') -Force
 
 # 会议页（M5.5）的三件套：设置在 exe 同目录找它们
 $meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
-if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force }
+if (-not (Test-Path $meetingExe)) {
+    # 同一个引导 bug：CI 上从来没构建过它，于是包里一直没有「解析并入会」那个 exe
+    $mLog = Join-Path $env:TEMP 'inklink-meeting-cargo.log'
+    $prevEap3 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & cargo build --release --manifest-path (Join-Path $root 'meeting\Cargo.toml') *> $mLog
+    $mExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap3
+    if ($mExit -ne 0 -or -not (Test-Path $meetingExe)) {
+        if (Test-Path $mLog) { Get-Content $mLog -Tail 15 | ForEach-Object { Write-Host "    $_" } }
+        throw "inklink-meeting.exe 没构建出来（cargo exit $mExit；日志 $mLog）"
+    }
+}
+Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force
 foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1',
                'meeting-schedule.ps1', 'meeting-remind.ps1') {
     $src = Join-Path $root "tools\$f"
@@ -248,7 +272,9 @@ Write-Host "  校验清单: $sums"
 $must = @(
     'inklink_tsf.dll', 'inklink_tsf32.dll', 'rime-server.exe', 'rime.dll',
     'inklink-settings.exe', 'inklink-warm.exe',
-    'inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll'
+    'inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll',
+    'inklink-meeting.exe', 'record-voice.ps1', 'meeting-record.ps1',
+    'meeting-schedule.ps1', 'meeting-remind.ps1'
 )
 $missing = @($must | Where-Object { -not (Test-Path (Join-Path $files $_)) })
 if ($missing.Count -gt 0) {
