@@ -87,6 +87,19 @@ if (Test-Path "$SRC\fonts") {
     Copy-Item "$SRC\fonts\*" "$PF\fonts" -Recurse -Force
 }
 
+# 语音（M5.2）：设置窗和浮条按 exe 同目录找这几件。原来漏装等于"语音功能不存在"
+# —— 装在包里有 exe、用户那边没有（2026-12-13 查模型下载器时才发现）。
+foreach ($f in @('inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll',
+                 'inklink-meeting.exe', 'record-voice.ps1', 'asr-sensevoice.py',
+                 'meeting-record.ps1', 'meeting-schedule.ps1', 'meeting-remind.ps1')) {
+    if (Test-Path "$SRC\$f") { Install-File "$SRC\$f" "$PF\$f" | Out-Null }
+}
+# VAD（632 KB，随包走）：有它引擎按 VAD 切段，没有就退化成定长切段
+if (Test-Path "$SRC\models\silero_vad.onnx") {
+    New-Item -ItemType Directory -Force "$PF\models" | Out-Null
+    Install-File "$SRC\models\silero_vad.onnx" "$PF\models\silero_vad.onnx" | Out-Null
+}
+
 # rime 数据必须落到 $ENG\rime\data（1.1.37 的包把内容拍平到了 rime\ 下，装完引擎没词库）。
 # 这里显式建目录再拷内容，两种包结构都能装。
 if (Test-Path "$SRC\rime\data") {

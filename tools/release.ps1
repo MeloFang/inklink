@@ -105,8 +105,17 @@ if (Test-Path $voiceExe) {
         foreach ($d in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
             if (Test-Path (Join-Path $shDir $d)) { Copy-Item (Join-Path $shDir $d) (Join-Path $files $d) -Force }
         }
-        # 模型：发布物默认不带（首装零下载，ADR-0011）；若本地 models 有则打进去
-        # —— CI 上没有模型目录，跳过，用户首次点「转写」时再取。
+        # 模型：大模型不进包（ADR-0011），用户首次点「转写」时由设置窗「语音」页下载。
+        # 唯一例外是 silero_vad.onnx（632 KB）：没有它引擎要退化成定长切段，
+        # 而它小到塞进包里毫无压力，还能让"没网也能转写"成立。
+        $vadSrc = 'C:\dsh\work\models\sherpa\sensevoice\silero_vad.onnx'
+        if (Test-Path $vadSrc) {
+            New-Item -ItemType Directory -Force (Join-Path $files 'models') | Out-Null
+            Copy-Item $vadSrc (Join-Path $files 'models\silero_vad.onnx') -Force
+            Write-Host '  silero_vad.onnx（632 KB）已进 payload' -ForegroundColor Green
+        } else {
+            Write-Host '  注意：本地没有 silero_vad.onnx，包里不带 VAD（转写会退化成定长切段）' -ForegroundColor Yellow
+        }
         $voiceReady = $true
         Write-Host '  voice.exe + sherpa DLL 已进 payload' -ForegroundColor Green
     }
