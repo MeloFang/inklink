@@ -882,3 +882,43 @@ M2 之后是 M3（AI 实体）。
 
 **验证**：单测 165 项通过（新增 3 项：并集、兜底窗口、键码覆盖）；真机验证要等微信重启后
 加载 2.2.18 再复现一次（GUI 抢焦点在 DSH 会话里做不到，没自动化）。
+
+## 十三、2.2.33：语音模型下载器 + 设置窗「语音」页 + 取消排期（2026-12-13）
+
+**起因**：发布包按 ADR-0011 不带模型（229 MB + 30 MB 进包等于逼所有人下），可包里也没装
+`inklink-voice.exe`（`install.ps1` 漏了整条语音线）。结果是：同事装完点浮条麦克风毫无反应，
+而本机因为 `deploy-local.ps1` 塞过模型，一直是好的 —— 典型"开发机特供功能"。
+
+**做了什么**
+
+| 零件 | 位置 |
+|:---|:---|
+| `inklink-voice.exe fetch-model <dictation\|meeting\|all>` | `voice/src/{net,models}.rs`：WinHTTP + Range 续传 + 写死字节数校验 |
+| `inklink-voice.exe check-model` | 每档一行 `ready\|…` / `missing\|…`，同时认 `%LOCALAPPDATA%` 与安装目录 |
+| 设置窗第 7 页「语音」 | `settings/src/main.rs`：两档状态 + 下载按钮 + 进度行（读 `model.status`） |
+| 会议页「取消排期」 | `tools/meeting-schedule.ps1 -Cancel` + 按钮 |
+| 安装包补全 | `installer/install.ps1` 装 voice.exe / meeting.exe / 五个脚本；`release.ps1` 只把 632 KB 的 VAD 打进包 |
+| 缺 VAD 的退路 | `engine.rs`：`split_fixed` 定长 18 秒切段，跳过低于 −55 dBFS 的块 |
+
+**几个不好绕的坑**
+
+1. **服务器忽略 Range 回 200**：把新内容追加到旧 `.part` 后面会得到一个大小翻倍的坏模型
+   （`python -m http.server` 就是这样）。代码里 200 + 已有分片 → 先删再下；416 → 丢弃重下。
+2. **进度用的总长不能信服务器**：真机续传时 Content-Range 里抠出过比实际小一位的数，进度条
+   会显示 900%+。现在显示一律用表里的字节数，只有不知道大小（VAD 除外）才用服务器给的。
+3. **VAD 地址靠猜必错**：先猜的两个（SenseVoice 仓库根目录、`sherpa-onnx-vad-silero`）全 404，
+   真地址是 `csukuangfj/vad/silero_vad.onnx`（1,807,522 字节）。`tools/verify-model-urls.py`
+   就是为这类"看着应该存在"的 URL 写的。
+4. **设置窗 STATIC 是灰底**：系统默认拿按钮灰当背景，白页面上一块块脏（输入页一直有，
+   截图才发现）。`WM_CTLCOLORSTATIC` 返回白刷子解决。
+
+**验证**（真网：断网六天后 2026-12-13 晚恢复）
+
+- 七个模型 URL 逐个 Range 探针：全部存在、总长与表里一致
+- 听写档真下 30,975,688 字节；VAD 1,807,522 字节 4.7s；下载中断后 `.part` 续传 md5 一致
+- 设置窗内点「下载」：进度 31%→83%→「下载完成。」，按钮置灰/恢复，关窗下载继续
+- 无 VAD 转写同一段 28.3 s 语音：定长 2 段 vs VAD 5 段，都是 107 字、内容一致
+- 排期→取消：`Get-ScheduledTask` 从 Ready 到消失、`meeting.scheduled` 删除
+
+**还没做**：全局热键（现在要点浮条麦克风才能说话上屏）；M5.3 语音整理；两档之外的档位。
+
