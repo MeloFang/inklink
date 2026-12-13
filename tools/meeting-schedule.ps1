@@ -21,12 +21,28 @@ param(
     # 会议时长（分钟）：无人值守录音录这么久就自动停。邀请里写着"半小时左右"这类
     # 模糊说法时用它兜底；默认 45 分钟足够覆盖"半小時左右"的会。
     [ValidateRange(5, 600)][int]$DurationMinutes = 45,
+    # 取消已排的提醒（设置窗会议页的「取消排期」按钮）：只删任务和状态，不看邀请
+    [switch]$Cancel,
     [string]$StateFile = (Join-Path $env:LOCALAPPDATA 'inklink\meeting.scheduled')
 )
 
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $taskName = 'inklink-meeting-remind'
+
+# ── -1 取消排期 ───────────────────────────────────────────────
+# 放在最前面：取消不需要邀请，也不该因为"邀请文件不存在"报错。
+if ($Cancel) {
+    try {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        if (Test-Path $StateFile) { Remove-Item $StateFile -Force -ErrorAction SilentlyContinue }
+        Write-Output 'OK: 已取消排期（计划任务和状态都清掉了）'
+    } catch {
+        Write-Output "FAIL: 取消失败：$($_.Exception.Message)"
+        exit 5
+    }
+    exit 0
+}
 
 # ── 0 邀请来源：-InviteFile 优先，其次 -Invite 写临时文件 ─────────
 # 命令行传中文在 PS 5.1 里会被按 ANSI 解码搞坏，所以统一走文件。

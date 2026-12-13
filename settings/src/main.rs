@@ -1,4 +1,4 @@
-//! inklink 设置 —— 六页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 关于），
+//! inklink 设置 —— 八页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 会议 / 语音 / 关于），
 //! 只改 `HKCU\Software\inklink\Config` 里那几个值。
 //!
 //! 为什么分页：配置涨到十几项、还带着 AI 和笔记导入，挤在一页里普通用户分不清
@@ -18,7 +18,10 @@ use std::cell::RefCell;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{GetStockObject, UpdateWindow, DEFAULT_GUI_FONT, HGDIOBJ};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetStockObject, SetBkMode, SetTextColor, UpdateWindow, DEFAULT_GUI_FONT,
+    HBRUSH, HDC, HGDIOBJ,
+};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -31,7 +34,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHLIKE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
     CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_NUMBER,
-    ES_READONLY, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    ES_READONLY, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_COMMAND, WM_CTLCOLORSTATIC,
+    WM_CREATE, WM_DESTROY,
     WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_OVERLAPPED, WS_SYSMENU,
     WS_TABSTOP, WS_VISIBLE,
 };
@@ -66,6 +70,12 @@ const ID_REC_TRANSCRIBE: usize = 123;
 const ID_MEETING_JOIN_REC: usize = 125;
 /// 排期听记（会前 5 分钟提醒，用户可选自动入会）
 const ID_MEETING_SCHEDULE: usize = 127;
+/// 取消已排的听记任务（会议页）。128 是 127 紧邻的下一个空位。
+const ID_MEETING_CANCEL: usize = 128;
+/// 语音页两个档位的下载按钮（一个档位一个按钮，不是一个按钮选档位：
+/// 用户是「我要会议转写」才点 229 MB，不该先选再确认）
+const ID_VOICE_DICTATION: usize = 130;
+const ID_VOICE_MEETING: usize = 131;
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
 const AI_PROVIDERS: &[&str] = &["ollama", "openai"];
@@ -99,7 +109,9 @@ thread_local! {
 /// 页签按钮的 ID：2001..2006，顺序就是页序。
 const ID_TAB_FIRST: usize = 2001;
 /// 六页的标题。改顺序要连带改 `build_ui` 里每个控件挂在哪一页。
-const PAGE_TITLES: [&str; 7] = ["输入", "外观", "学习", "词库", "AI", "会议", "关于"];
+const PAGE_TITLES: [&str; 8] = [
+    "输入", "外观", "学习", "词库", "AI", "会议", "语音", "关于",
+];
 const PAGE_COUNT: usize = PAGE_TITLES.len();
 const PAGE_INPUT: usize = 0;
 const PAGE_LOOK: usize = 1;
@@ -107,7 +119,8 @@ const PAGE_LEARN: usize = 2;
 const PAGE_CORPUS: usize = 3;
 const PAGE_AI: usize = 4;
 const PAGE_MEETING: usize = 5;
-const PAGE_ABOUT: usize = 6;
+const PAGE_VOICE: usize = 6;
+const PAGE_ABOUT: usize = 7;
 
 /// 客户区大小：按控件最多的 AI 页定，切页不改窗口大小。
 const CLIENT_W: i32 = 600;
@@ -147,8 +160,15 @@ struct Ui {
     rec_toggle: HWND,
     rec_transcribe: HWND,
     meeting_join_rec: HWND,
+    /// 语音页：两个档位的状态行、下载按钮、进度行、模型目录
+    voice_state_dic: HWND,
+    voice_state_meet: HWND,
+    voice_dl_dic: HWND,
+    voice_dl_meet: HWND,
+    voice_progress: HWND,
+    voice_dir: HWND,
     status: HWND,
-    /// 顶部六个页签（下标 = 页序）
+    /// 顶部八个页签（下标 = 页序）
     tabs: Vec<HWND>,
     /// 每页的控件（下标 = 页序）。建窗时一次全建好，切页只改可见性，
     /// 所以 `read_form` 不管当前停在哪一页，都能读到六页的全部值。
@@ -629,13 +649,15 @@ unsafe fn build_ui(hwnd: HWND) {
         // 第一个带 WS_GROUP + WS_TABSTOP：Tab 键进到页签这一组，方向键在组内切页
         let first = if i == 0 { WS_GROUP | WS_TABSTOP } else { 0 };
         let style = first | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
-        let x = 12 + i as i32 * 80;
+        // 宽度按页数摊：7 页时每格 82，8 页时每格 72（12 + 7*72 + 70 = 586 < 588）
+        let step = (CLIENT_W - 24) / PAGE_COUNT as i32;
+        let x = 12 + i as i32 * step;
         tabs.push(make(
             None,
             "BUTTON",
             t,
             style,
-            (x, 12, 78, 28),
+            (x, 12, step - 2, 28),
             ID_TAB_FIRST + i,
         ));
     }
@@ -811,33 +833,73 @@ unsafe fn build_ui(hwnd: HWND) {
     );
     let _join = button(Some(p), "解析并入会", X0, 172, 116, ID_MEETING_JOIN);
     let join_rec = button(Some(p), "入会并听记", X0 + 128, 172, 116, ID_MEETING_JOIN_REC);
-    let schedule = button(Some(p), "排期听记（会前 5 分钟提醒）", X0, 200, 200, ID_MEETING_SCHEDULE);
-    para(
-        p,
-        "「解析并入会」只唤起客户端；「入会并听记」立刻开录。点「排期听记」会按邀请里的会议时间排个提醒——到会前 5 分钟弹框问你「替我入会」还是「我自己来」，选替你就自动入会、录音、到点自动停、转写归档。",
-        232,
+    let _schedule = button(Some(p), "排期听记（会前 5 分钟提醒）", X0, 200, 200, ID_MEETING_SCHEDULE);
+    let _cancel = button(Some(p), "取消排期", X0 + 208, 200, 96, ID_MEETING_CANCEL);
+    // 这段说明吞掉了原来那行「生效时机」：会议页控件密，两行字原本被下面的按钮压住
+    // （既有的排版重叠，2026-12 顺手修掉）。
+    make(
+        Some(p),
+        "STATIC",
+        "「解析并入会」只唤起客户端；「入会并听记」立刻开录；「排期听记」按邀请里的会议时间排提醒——会前 5 分钟弹框问你「替我入会」还是「我自己来」，选替你就自动入会、录音、到点自动停、转写归档。录音不上传；录音目录留空 = %LOCALAPPDATA%\\inklink\\record。",
+        0,
+        (X0, 232, PAGE_W, 54),
+        0,
     );
     label(
         p,
         "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
         X0,
-        282,
+        290,
         PAGE_W,
     );
-    label(p, "录音目录", X0, 312, 76);
-    let record_dir = text(p, X0 + 80, 308, PAGE_W - 80, ID_REC_DIR);
+    label(p, "录音目录", X0, 316, 76);
+    let record_dir = text(p, X0 + 80, 312, PAGE_W - 80, ID_REC_DIR);
     // 会议记录目录与「词库」页的笔记目录分开：前者是纪要归档地，后者是语料导入源。
     // 2026-12-02 教训：以前只有 NotesDir，用户改会议归档把词库导入源一起改了。
-    label(p, "会议记录目录", X0, 340, 96);
-    let meeting_dir = text(p, X0 + 100, 336, PAGE_W - 100, ID_MEETING_DIR);
-    let rec_toggle = button(Some(p), "开始录音", X0, 362, 116, ID_REC_TOGGLE);
-    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 362, 116, ID_REC_TRANSCRIBE);
+    label(p, "会议记录目录", X0, 344, 96);
+    let meeting_dir = text(p, X0 + 100, 340, PAGE_W - 100, ID_MEETING_DIR);
+    let rec_toggle = button(Some(p), "开始录音", X0, 366, 116, ID_REC_TOGGLE);
+    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 366, 116, ID_REC_TRANSCRIBE);
+
+    // ── 7 语音 ────────────────────────────────────────────
+    // 模型不随安装包走（30 MB + 229 MB，进包等于逼所有人下），所以新装机器上
+    // 点浮条麦克风是没反应的。这一页就是那个「补一下」：看缺什么、点一下、看进度。
+    let p = PAGE_VOICE;
+    label(
+        p,
+        "语音要模型才能用。只下一次，之后全程离线：不上传、不联网。",
+        X0,
+        68,
+        PAGE_W,
+    );
+    label(
+        p,
+        "省电档听写 —— 说话上屏用，词准度一般，30 MB，老机器也带得动",
+        X0,
+        100,
+        PAGE_W,
+    );
+    let voice_state_dic = label(p, "", X0 + 18, 122, PAGE_W - 140);
+    let voice_dl_dic = button(Some(p), "下载", X0 + PAGE_W - 104, 116, 104, ID_VOICE_DICTATION);
+    label(
+        p,
+        "会议转写 —— 会议纪要、录音转写用，229 MB，专有名词准得多",
+        X0,
+        158,
+        PAGE_W,
+    );
+    let voice_state_meet = label(p, "", X0 + 18, 180, PAGE_W - 140);
+    let voice_dl_meet = button(Some(p), "下载", X0 + PAGE_W - 104, 174, 104, ID_VOICE_MEETING);
+    label(p, "模型目录", X0, 212, 76);
+    // 路径单独一行：和标签挤在同一行会被标签压住（第一版就压住了）
+    let voice_dir = copyable(p, "", 232);
+    let voice_progress = make(Some(p), "STATIC", "", 0, (X0, 258, PAGE_W, 44), 0);
     when(
         p,
-        "录音只在点按钮后开始，不上传；转写在后台跑，完成后归档到「会议记录目录」\\会议记录\\。录音目录留空 = %LOCALAPPDATA%\\inklink\\record；会议记录目录留空 = 跟随笔记目录。",
+        "生效时机：下完就能用，不用重启。浮条麦克风 →「语音上屏」用省电档；「会议录音」会后转写用会议转写档。换机器或清空 %LOCALAPPDATA% 后要重下一次。",
     );
 
-    // ── 7 关于 ────────────────────────────────────────────
+    // ── 8 关于 ────────────────────────────────────────────
     let p = PAGE_ABOUT;
     label(
         p,
@@ -896,6 +958,12 @@ unsafe fn build_ui(hwnd: HWND) {
         rec_toggle,
         rec_transcribe,
         meeting_join_rec: join_rec,
+        voice_state_dic,
+        voice_state_meet,
+        voice_dl_dic,
+        voice_dl_meet,
+        voice_progress,
+        voice_dir,
         status,
         tabs,
         pages: pages.into_inner(),
@@ -1541,6 +1609,251 @@ fn poll_asr_status(hwnd: HWND) {
     }
 }
 
+// ── 语音页：模型状态与下载（ADR-0011 的「模型下载器」）────────────
+//
+// 分工：本文件只做界面和编排，真正的下载在 inklink-voice.exe fetch-model 里
+// （WinHTTP + Range 续传 + 大小校验）。选独立进程而不是在设置窗里开线程，
+// 是为了让「点下载 → 关掉设置窗」也能继续下——子进程不跟着窗口死。
+
+/// 正在跑的下载子进程（同一时刻只允许一个）
+static VOICE_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+const TIMER_MODEL: usize = 4;
+
+fn voice_exe() -> Option<std::path::PathBuf> {
+    let p = exe_dir().join("inklink-voice.exe");
+    p.is_file().then_some(p)
+}
+
+/// 模型目录：和 voice 主程序查的第一顺位一致（%LOCALAPPDATA%\inklink\models）。
+fn voice_models_dir() -> std::path::PathBuf {
+    local_inklink_dir().join("models")
+}
+
+fn fmt_mb(bytes: u64) -> String {
+    if bytes >= 100 * 1024 * 1024 {
+        format!("{:.0} MB", bytes as f64 / 1048576.0)
+    } else if bytes >= 10 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / 1048576.0)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.2} MB", bytes as f64 / 1048576.0)
+    } else {
+        format!("{} KB", bytes / 1024)
+    }
+}
+
+/// 问 voice.exe 两个档位就绪没有（同步，几十毫秒），把结果刷到页面上。
+fn voice_refresh() {
+    use std::os::windows::process::CommandExt;
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    unsafe { set_text(ui.voice_dir, &voice_models_dir().display().to_string()) };
+    let mut dic = "未检测".to_string();
+    let mut meet = "未检测".to_string();
+    let mut dic_ok = false;
+    let mut meet_ok = false;
+    match voice_exe() {
+        None => {
+            dic = "找不到 inklink-voice.exe —— 重新部署一次".to_string();
+            meet = String::new();
+        }
+        Some(exe) => {
+            let out = std::process::Command::new(&exe)
+                .arg("check-model")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            match out {
+                Ok(o) => {
+                    for line in String::from_utf8_lossy(&o.stdout).lines() {
+                        let mut it = line.split('|');
+                        let state = it.next().unwrap_or("");
+                        let key = it.next().unwrap_or("");
+                        let arg = it.next().unwrap_or("");
+                        let (label, ok) = if state == "ready" {
+                            (
+                                format!("已就绪（{}）", fmt_mb(arg.parse().unwrap_or(0))),
+                                true,
+                            )
+                        } else {
+                            let n = arg.split(',').filter(|x| !x.is_empty()).count();
+                            (format!("未下载（缺 {n} 个文件）"), false)
+                        };
+                        match key {
+                            "dictation" => {
+                                dic = label;
+                                dic_ok = ok;
+                            }
+                            "meeting" => {
+                                meet = label;
+                                meet_ok = ok;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(e) => {
+                    dic = format!("问不了 voice.exe：{e}");
+                    meet = String::new();
+                }
+            }
+        }
+    }
+    unsafe {
+        set_text(ui.voice_state_dic, &dic);
+        set_text(ui.voice_state_meet, &meet);
+        // 已就绪也给按钮：文件大小不对时「重新下载」是唯一的修复手段
+        set_text(ui.voice_dl_dic, if dic_ok { "重新下载" } else { "下载" });
+        set_text(ui.voice_dl_meet, if meet_ok { "重新下载" } else { "下载" });
+    }
+}
+
+fn voice_busy() -> bool {
+    let mut g = VOICE_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+    match g.as_mut() {
+        None => false,
+        Some(c) => !matches!(c.try_wait(), Ok(Some(_))),
+    }
+}
+
+fn on_voice_download(hwnd: HWND, tier: &str) {
+    use std::os::windows::process::CommandExt;
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    if voice_busy() {
+        set_status("已经有一个下载在跑了，等它完。");
+        return;
+    }
+    let exe = match voice_exe() {
+        Some(e) => e,
+        None => {
+            set_status("找不到 inklink-voice.exe —— 重新部署一次再试。");
+            return;
+        }
+    };
+    let status = local_inklink_dir().join("model.status");
+    let _ = std::fs::remove_file(&status);
+    let child = std::process::Command::new(&exe)
+        .args(["fetch-model", tier, "--status"])
+        .arg(&status)
+        // 输出全丢：进度走 model.status，错误也在里面。管道不读会把子进程堵死。
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match child {
+        Ok(c) => {
+            *VOICE_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
+            let name = if tier == "meeting" { "会议转写" } else { "省电档听写" };
+            unsafe {
+                enable_window(ui.voice_dl_dic, 0);
+                enable_window(ui.voice_dl_meet, 0);
+                set_text(ui.voice_progress, &format!("开始下载{name}…"));
+                SetTimer(hwnd, TIMER_MODEL, 500, None);
+            }
+            set_status("下载在后台跑，关掉这个窗口也会继续。");
+        }
+        Err(e) => set_status(&format!("下载器没能启动：{e}")),
+    }
+}
+
+/// WM_TIMER 500ms：把 model.status 的最后一行翻成人话，子进程退出后收尾。
+fn poll_model_status(hwnd: HWND) {
+    let ui = UI.with(|u| u.borrow().to_snapshot());
+    let line = std::fs::read_to_string(local_inklink_dir().join("model.status"))
+        .ok()
+        .and_then(|s| s.lines().next_back().map(|l| l.to_string()));
+    if let Some(l) = line {
+        let f: Vec<&str> = l.split('|').collect();
+        let state = f.first().copied().unwrap_or("");
+        let file = f.get(2).copied().unwrap_or("");
+        let done: u64 = f.get(3).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let total: u64 = f.get(4).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let msg = f.get(5).copied().unwrap_or("");
+        let text = match state {
+            "downloading" => {
+                let what = if file.is_empty() { "模型" } else { file };
+                if total > 0 {
+                    format!(
+                        "正在下载 {what}\n{} / {}（{}%）",
+                        fmt_mb(done),
+                        fmt_mb(total),
+                        done * 100 / total
+                    )
+                } else {
+                    format!("正在下载 {what}\n{}", fmt_mb(done))
+                }
+            }
+            "done" => {
+                if msg.is_empty() {
+                    "下载完成。".to_string()
+                } else {
+                    format!("下载完成（{msg}）")
+                }
+            }
+            "fail" => format!("下载失败：{}", if msg.is_empty() { file } else { msg }),
+            _ => l.clone(),
+        };
+        unsafe { set_text(ui.voice_progress, &text) };
+    }
+    if !voice_busy() {
+        unsafe {
+            KillTimer(hwnd, TIMER_MODEL);
+            enable_window(ui.voice_dl_dic, 1);
+            enable_window(ui.voice_dl_meet, 1);
+        }
+        *VOICE_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        voice_refresh();
+    }
+}
+
+/// 取消已排的听记任务（会议页）。排期靠 Windows 计划任务，所以取消也是它。
+fn on_meeting_cancel() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let script = exe_dir().join("meeting-schedule.ps1");
+    if !script.is_file() {
+        set_status("找不到 meeting-schedule.ps1 —— 重新部署一次再试。");
+        return;
+    }
+    set_status_now("正在取消排期…");
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-Cancel")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with("OK:") || l.starts_with("FAIL:"))
+                .unwrap_or("取消排期没有输出结果");
+            set_status(line.trim_start_matches("OK: ").trim_start_matches("FAIL: "));
+        }
+        Err(e) => set_status(&format!("取消排期脚本没跑起来：{e}")),
+    }
+}
+
+/// STATIC 控件的背景刷子。
+///
+/// 系统给的默认背景是按钮灰（COLOR_BTNFACE），一块块灰底贴在白页面上很脏 ——
+/// 2026-12-13 截语音页的图才看见（输入页早就有，只是一直没人盯）。返回白刷子后
+/// 标签就"贴"在页面上了。只建一次，进程退出才释放。
+fn white_brush() -> HBRUSH {
+    use std::sync::OnceLock;
+    static B: OnceLock<usize> = OnceLock::new();
+    *B.get_or_init(|| unsafe { CreateSolidBrush(0x00FF_FFFF) as usize }) as HBRUSH
+}
+
 fn set_status(msg: &str) {
     UI.with(|u| unsafe { set_text(u.borrow().status, msg) });
 }
@@ -1601,6 +1914,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             build_ui(hwnd);
             0
         }
+        WM_CTLCOLORSTATIC => {
+            let hdc = wp as HDC;
+            unsafe {
+                SetBkMode(hdc, 1 /* TRANSPARENT */);
+                SetTextColor(hdc, 0x0000_0000);
+            }
+            white_brush() as LRESULT
+        }
         WM_COMMAND => {
             match (wp & 0xFFFF) as usize {
                 ID_SAVE => on_save(hwnd),
@@ -1631,10 +1952,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ID_REC_TRANSCRIBE => on_rec_transcribe(hwnd),
                 ID_MEETING_JOIN_REC => on_meeting_join_rec(hwnd),
                 ID_MEETING_SCHEDULE => on_meeting_schedule(),
+                ID_MEETING_CANCEL => on_meeting_cancel(),
+                ID_VOICE_DICTATION => on_voice_download(hwnd, "dictation"),
+                ID_VOICE_MEETING => on_voice_download(hwnd, "meeting"),
                 id => {
                     if let Some(page) = page_of_tab(id) {
                         let ui = UI.with(|u| u.borrow().to_snapshot());
                         show_page(&ui, page);
+                        // 切到语音页就重新问一次「缺什么」——用户可能刚在别处补过模型
+                        if page == PAGE_VOICE {
+                            voice_refresh();
+                        }
                     }
                 }
             }
@@ -1645,6 +1973,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 poll_asr_status(hwnd);
             } else if wp == TIMER_MEET {
                 poll_meeting_stage(hwnd);
+            } else if wp == TIMER_MODEL {
+                poll_model_status(hwnd);
             }
             0
         }
@@ -1806,11 +2136,13 @@ mod tests {
 
     #[test]
     fn 页签_id_对应全部页_别的_id_不算() {
-        // M5.5 加了「会议」页后共 7 页（输入/外观/学习/词库/AI/会议/关于）。
+        // M5.2 加了「语音」页后共 8 页（输入/外观/学习/词库/AI/会议/语音/关于）。
         assert_eq!(page_of_tab(2001), Some(0));
         assert_eq!(page_of_tab(2006), Some(5));
         assert_eq!(page_of_tab(2007), Some(6));
-        assert_eq!(page_of_tab(2008), None);
+        assert_eq!(page_of_tab(2008), Some(7));
+        assert_eq!(page_of_tab(2009), None);
+        assert_eq!(PAGE_TITLES[PAGE_VOICE], "语音");
         assert_eq!(page_of_tab(2000), None);
         assert_eq!(page_of_tab(ID_SAVE), None);
         assert_eq!(PAGE_TITLES[PAGE_ABOUT], "关于");
