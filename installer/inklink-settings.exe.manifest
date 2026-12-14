@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  设置窗的应用程序清单：只做一件事 —— 让系统用 comctl32 v6（视觉样式）。
+
+  为什么值得单独一个文件：没有它，复选框、滚动条、标题栏全是 Windows 95 的样子
+  （实测：复选框是一个黑色大对勾），和自绘的卡片、按钮放在一起非常割裂。
+
+  为什么用外部清单而不是把清单编进 exe：Rust 的 MSVC 链接没有现成的清单注入手段，
+  要么引 build 依赖（embed-resource），要么自己调 rc.exe —— 都会让 CI 多一条不确定的
+  构建路径。Windows 对**没有内嵌清单**的 exe 会读同目录的 `<exe名>.manifest`，
+  这个 exe 正好是这种情况，所以放文件就够了。
+
+  注意：这里**故意不声明 dpiAware**。声明了就得自己把每个坐标按 DPI 缩放，
+  现在布局是按 96 DPI 写死的，声明反而会让 150% 屏幕上窗口变小。
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity
+      version="1.0.0.0"
+      processorArchitecture="*"
+      name="inklink.settings"
+      type="win32"/>
+  <description>inklink settings</description>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+          type="win32"
+          name="Microsoft.Windows.Common-Controls"
+          version="6.0.0.0"
+          processorArchitecture="*"
+          publicKeyToken="6595b64144ccf1df"
+          language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>

@@ -79,6 +79,10 @@ foreach ($dll in @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntim
 if (Test-Path "$SRC\en-words.txt") { Install-File "$SRC\en-words.txt" "$ENG\en-words.txt" | Out-Null }
 # 设置窗（P2a/P4b）：浮条 ☰ 的「设置…」按 DLL 同目录找它。漏装的话菜单点了没反应。
 if (Test-Path "$SRC\inklink-settings.exe") { Install-File "$SRC\inklink-settings.exe" "$PF\inklink-settings.exe" | Out-Null }
+# 设置窗的视觉样式清单：文件名必须逐字是 inklink-settings.exe.manifest（Windows 按这个名字找）
+if (Test-Path "$SRC\inklink-settings.exe.manifest") {
+    Install-File "$SRC\inklink-settings.exe.manifest" "$PF\inklink-settings.exe.manifest" | Out-Null
+}
 # 登录预热器（Run 指向它；自身 GUI 子系统不出窗，内部用 CREATE_NO_WINDOW 拉引擎）
 if (Test-Path "$SRC\inklink-warm.exe") { Install-File "$SRC\inklink-warm.exe" "$PF\inklink-warm.exe" | Out-Null }
 # 随包字体（朱雀仿宋，OFL）：DLL 按 <DLL 目录>\fonts 私有加载

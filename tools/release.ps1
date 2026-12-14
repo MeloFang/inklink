@@ -161,6 +161,13 @@ if ($true) {
 $settingsExe = Join-Path $root 'settings\target\release\inklink-settings.exe'
 if (-not (Test-Path $settingsExe)) { throw "没有设置窗产物：$settingsExe（先跑 tools\deploy-local.ps1 或 cargo build -p inklink-settings --release）" }
 Copy-Item $settingsExe (Join-Path $files 'inklink-settings.exe') -Force
+# 视觉样式清单（外部 manifest，文件名必须与 exe 同名 + .manifest）
+$setManifest = Join-Path $root 'installer\inklink-settings.exe.manifest'
+if (Test-Path $setManifest) {
+    Copy-Item $setManifest (Join-Path $files 'inklink-settings.exe.manifest') -Force
+} else {
+    throw "缺 installer\inklink-settings.exe.manifest —— 没有它设置窗会退回 Win95 控件外观"
+}
 
 # 开机预热器（登录时 Run 指向它，它用 CREATE_NO_WINDOW 拉引擎；自身是 GUI 子系统不出窗）
 # 注意：脚本全局是 $ErrorActionPreference = 'Stop'，而 cargo 会把进度写到 stderr，

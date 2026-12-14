@@ -1,13 +1,19 @@
 //! inklink 设置 —— 八页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 会议 / 语音 / 关于），
 //! 只改 `HKCU\Software\inklink\Config` 里那几个值。
 //!
-//! 为什么分页：配置涨到十几项、还带着 AI 和笔记导入，挤在一页里普通用户分不清
-//! 哪些该动、改完什么时候生效。每页底部都写着「生效时机」。页签只管可见性，
-//! 读写注册表的数据流（`read_form` / `load_config` / `save_config`）没有变。
+//! 界面结构（2026-12-14 重做）：左侧 212px 导航栏 + 右侧白色内容区 + 卡片分组 +
+//! 底部固定操作区。侧栏与卡片由父窗口 `WM_PAINT` 画，按钮全部自绘（`WM_DRAWITEM`），
+//! 输入框是"无边框 EDIT + 父窗口画 1px 圆角框"，颜色和字号集中在 `theme.rs`。
 //!
-//! 为什么用系统控件而不是自绘：浮条和候选窗自绘是因为它们要跟着主题变、还要在
-//! 宿主进程里跑（不能引 UI 框架）；设置窗是独立进程、一天用一次，系统控件够用。
-//! 代价是它不跟暗色 —— 这一点写进 README 比让用户猜好。
+//! 为什么分页：配置涨到十几项、还带着 AI 和笔记导入，挤在一页里普通用户分不清
+//! 哪些该动、改完什么时候生效。
+//!
+//! 两个 Windows 的坑（都会表现成"控件凭空消失"，都踩过）：
+//! · 窗口必须带 `WS_CLIPCHILDREN`，否则父窗口铺白底时会把子控件盖掉；
+//! · 切页必须 `RedrawWindow(RDW_ALLCHILDREN)`，因为各页在同一个位置叠着各自的控件，
+//!   只 `InvalidateRect` 时系统会认为"这块没变"而跳过重画。
+//!
+//! 代价：设置窗口固定浅色，不跟暗色设置走。
 //!
 //! 值的读写规则与 `tsf/src/config.rs`、`tsf/src/ai.rs` 必须一致，否则设置台和 DLL
 //! 会各说各话：`Dark`/`Learn`/`AI_Enable` 是 DWORD（0/1），列数 3–9、行数 1–9、
@@ -15,12 +21,18 @@
 
 use std::cell::RefCell;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    GetLastError, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateSolidBrush, GetStockObject, SetBkMode, SetTextColor, UpdateWindow, DEFAULT_GUI_FONT,
-    HBRUSH, HDC, HGDIOBJ,
+    BeginPaint, EndPaint, InvalidateRect, MapWindowPoints, RedrawWindow, SetBkMode, SetTextColor, UpdateWindow,
+    DT_CENTER, DT_LEFT, HDC, PAINTSTRUCT,
+};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETMARGINS, ODS_DISABLED, ODS_SELECTED};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Registry::{
@@ -29,20 +41,23 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRect, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowTextW, IsDialogMessageW, MessageBoxW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHLIKE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_NUMBER,
-    ES_READONLY, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_COMMAND, WM_CTLCOLORSTATIC,
-    WM_CREATE, WM_DESTROY,
-    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_OVERLAPPED, WS_SYSMENU,
+    AdjustWindowRect, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsDialogMessageW,
+    MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_OWNERDRAW,
+    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
+    CW_USEDEFAULT, ES_AUTOHSCROLL, ES_NUMBER,
+    ES_READONLY, GWLP_USERDATA, GWLP_WNDPROC, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CREATE, WM_DESTROY,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEMOVE, WM_PAINT,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU,
     WS_TABSTOP, WS_VISIBLE,
 };
 // SetTimer/KillTimer 轮询 asr.status 用
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 mod corpus;
+mod theme;
 
 const KEY_PATH: &str = r"Software\inklink\Config";
 
@@ -54,7 +69,9 @@ const ID_UNDO: usize = 105;
 const ID_AI_ENABLE: usize = 106;
 const ID_AI_ENDPOINT: usize = 107;
 const ID_AI_MODEL: usize = 108;
-const ID_AI_PROVIDER: usize = 111;
+/// 供应商单选（原先是下拉框；只有两个取值，单选更直观）
+const ID_AI_PROVIDER_OLLAMA: usize = 134;
+const ID_AI_PROVIDER_OPENAI: usize = 135;
 const ID_HINT: usize = 113;
 const ID_AI_KEY: usize = 112;
 /// 会议页：邀请框、入会、线下录音开关、转写。
@@ -78,10 +95,6 @@ const ID_VOICE_DICTATION: usize = 130;
 const ID_VOICE_MEETING: usize = 131;
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
-const AI_PROVIDERS: &[&str] = &["ollama", "openai"];
-const DEF_ENDPOINT_OLLAMA: &str = "http://127.0.0.1:11434";
-const DEF_ENDPOINT_OPENAI: &str = "https://api.deepseek.com";
-const DEF_MODEL_OPENAI: &str = "deepseek-chat";
 /// 语料表路径（笔记词汇进候选用的那张表）
 const ID_CORPUS: usize = 109;
 const ID_IMPORT: usize = 110;
@@ -123,12 +136,31 @@ const PAGE_VOICE: usize = 6;
 const PAGE_ABOUT: usize = 7;
 
 /// 客户区大小：按控件最多的 AI 页定，切页不改窗口大小。
-const CLIENT_W: i32 = 600;
-const CLIENT_H: i32 = 480;
-/// 页内容的左边距和宽度；每页「生效时机」都在同一个高度，切页时好对照。
-const X0: i32 = 24;
-const PAGE_W: i32 = CLIENT_W - 2 * X0;
-const Y_WHEN: i32 = 352;
+const CLIENT_W: i32 = 840;
+const CLIENT_H: i32 = 620;
+// ── 内容区几何 ────────────────────────────────────────────────
+// 改排版先看这四行：内容区左边距 / 宽度、卡片间距、卡片内边距。
+// 输入框的 1px 描边由父窗口在 WM_PAINT 里画（控件本身不带 WS_BORDER），
+// 这样焦点态、圆角、颜色都能自己说了算。
+/// 内容区左边缘 = 侧栏 + 内边距
+const CONTENT_X: i32 = theme::SIDEBAR_W + theme::CONTENT_PAD;
+/// 内容区宽度
+const CONTENT_W: i32 = CLIENT_W - theme::SIDEBAR_W - 2 * theme::CONTENT_PAD;
+/// 底部操作区高度（分隔线到窗口底）
+const FOOTER_H: i32 = 78;
+/// 卡片与卡片之间
+const CARD_GAP: i32 = 14;
+/// 卡片内边距
+const CARD_PAD: i32 = theme::CARD_PAD;
+/// 单行控件高度
+const H_CTL: i32 = theme::H_CTL;
+/// 按钮高度
+const H_BTN: i32 = theme::H_BTN;
+/// 页面内容起始 y（标题 26 / 说明 58 之后）
+const BODY_Y: i32 = 96;
+
+/// 当前停在第八页的哪一页。自绘导航项要它才知道谁该高亮。
+static CURRENT_PAGE: AtomicUsize = AtomicUsize::new(0);
 
 const PROJECT_URL: &str = "https://github.com/MeloFang/inklink";
 const DIAGNOSE_PATH: &str = r"C:\Program Files\inklink\diagnose.cmd";
@@ -148,7 +180,10 @@ struct Ui {
     ai_enable: HWND,
     ai_endpoint: HWND,
     ai_model: HWND,
-    ai_provider: HWND,
+    /// 供应商从「下拉框」改成两个单选：原生 COMBOBOX 在这个面板里显得很旧，
+    /// 而且只有两个取值，单选更直观。
+    ai_provider_ollama: HWND,
+    ai_provider_openai: HWND,
     ai_key: HWND,
     hint: HWND,
     corpus: HWND,
@@ -168,11 +203,20 @@ struct Ui {
     voice_progress: HWND,
     voice_dir: HWND,
     status: HWND,
-    /// 顶部八个页签（下标 = 页序）
-    tabs: Vec<HWND>,
+    /// 本窗句柄（重绘时要用）
+    hwnd: HWND,
+    /// 左侧栏 8 个导航项（下标 = 页序）
+    nav: Vec<HWND>,
     /// 每页的控件（下标 = 页序）。建窗时一次全建好，切页只改可见性，
-    /// 所以 `read_form` 不管当前停在哪一页，都能读到六页的全部值。
+    /// 所以 `read_form` 不管当前停在哪一页，都能读到八页的全部值。
     pages: [Vec<HWND>; PAGE_COUNT],
+    /// 卡片边框矩形（页序 + 矩形）。父窗口画，子控件在上面 —— 这样卡片里
+    /// 放原生控件也不用把每个控件都做成自绘。
+    cards: Vec<(usize, RECT)>,
+    /// 输入框的描边矩形，同上。焦点态在这里换成品牌色。
+    frames: Vec<(usize, RECT)>,
+    /// 用"淡色小字"的 STATIC：`WM_CTLCOLORSTATIC` 靠它决定文字颜色
+    muted: Vec<HWND>,
 }
 /// 词库页的生效时机：导入成功后设置窗会自己重启引擎（见 `import_and_reload`）。
 const CORPUS_WHEN: &str =
@@ -192,11 +236,11 @@ fn read_form(ui: &Ui) -> Result<Config, String> {
         ai_enabled: checked(ui.ai_enable),
         ai_endpoint: endpoint_or_default(&text_of(ui.ai_endpoint)),
         ai_model: model_or_default(&text_of(ui.ai_model)),
-        ai_provider: AI_PROVIDERS
-            .iter()
-            .find(|p| **p == combo_sel(ui.ai_provider))
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "ollama".to_string()),
+        ai_provider: if checked(ui.ai_provider_openai) {
+            "openai".to_string()
+        } else {
+            "ollama".to_string()
+        },
         ai_key: text_of(ui.ai_key).trim().to_string(),
         hint: checked(ui.hint),
         // 笔记目录可以留空（= 导入脚本用内置默认）
@@ -266,28 +310,6 @@ fn dirs_corpus() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     base.join("inklink").join("corpus.tsv")
-}
-
-/// 下拉框当前选中的文本（没有选中则空串）。
-fn combo_sel(h: HWND) -> String {
-    let idx = unsafe { SendMessageW(h, CB_GETCURSEL as u32, 0, 0) };
-    if idx < 0 {
-        return String::new();
-    }
-    let len = unsafe { SendMessageW(h, CB_GETLBTEXTLEN as u32, idx as usize, 0) } as usize;
-    if len == 0 || len > 64 {
-        return String::new();
-    }
-    let mut buf = vec![0u16; len + 1];
-    unsafe {
-        SendMessageW(
-            h,
-            CB_GETLBTEXT as u32,
-            idx as usize,
-            buf.as_mut_ptr() as isize,
-        )
-    };
-    String::from_utf16_lossy(&buf[..len])
 }
 
 fn checked(h: HWND) -> bool {
@@ -565,17 +587,14 @@ unsafe fn fill_form(ui: &Ui, c: &Config) {
     set_text(ui.record_dir, &c.record_dir);
     set_text(ui.meeting_dir, &c.meeting_dir);
     set_check(ui.ai_enable, c.ai_enabled);
-    let sel = AI_PROVIDERS
-        .iter()
-        .position(|p| *p == c.ai_provider)
-        .unwrap_or(0);
-    SendMessageW(ui.ai_provider, CB_SETCURSEL, sel, 0);
+    set_check(ui.ai_provider_ollama, c.ai_provider != "openai");
+    set_check(ui.ai_provider_openai, c.ai_provider == "openai");
     set_text(ui.ai_endpoint, &c.ai_endpoint);
     set_text(ui.ai_model, &c.ai_model);
     set_text(ui.ai_key, &c.ai_key);
     apply_ai_enabled(
         ui.ai_enable,
-        ui.ai_provider,
+        [ui.ai_provider_ollama, ui.ai_provider_openai],
         ui.ai_endpoint,
         ui.ai_model,
         ui.ai_key,
@@ -589,389 +608,1003 @@ unsafe fn show_page(ui: &Ui, page: usize) {
         let cmd = if i == page { SW_SHOW } else { SW_HIDE };
         for h in group {
             ShowWindow(*h, cmd);
+            if i == page {
+                // 各页的同位控件（比如每页的标题）矩形完全重合，切换时新旧两个
+                // STATIC 互相顶替，Windows 只重画"新露出来的区域"，偶尔就留下
+                // 一块空白（实测：学习页标题消失，切回去又好了）。
+                // 显式整块重画一次，成本可以忽略（一页十几个控件）。
+                InvalidateRect(*h, std::ptr::null(), 1);
+            }
         }
     }
-    for (i, t) in ui.tabs.iter().enumerate() {
-        set_check(*t, i == page);
+    // 当前页存进原子量：自绘导航项要知道谁高亮，`paint` 要知道画哪一页的卡片
+    CURRENT_PAGE.store(page, Ordering::Relaxed);
+    for h in &ui.nav {
+        InvalidateRect(*h, std::ptr::null(), 0);
+    }
+    // 整窗 + 所有子控件强制立即重画。
+    // 只靠 InvalidateRect 不够：各页在同一个位置放着各自的控件（标题、说明、
+    // 底部那行「生效时机」矩形完全重合），Windows 判定"这块没变"就把新换上来的
+    // STATIC 跳过，表现是文字随机消失、切回去又出现。RDW_ALLCHILDREN 逼所有子窗口
+    // 都重画一遍，代价是切页时多几毫秒。
+    RedrawWindow(
+        ui.hwnd,
+        std::ptr::null(),
+        std::ptr::null_mut(),
+        0x0001 /* INVALIDATE */ | 0x0004 /* ERASE */ | 0x0080 /* ALLCHILDREN */ | 0x0100, /* UPDATENOW */
+    );
+}
+
+// ── 界面 ──────────────────────────────────────────────────────
+//
+// 结构：左侧 212px 导航栏 + 右侧内容区（白底、卡片分组、底部固定操作区）。
+// 排版的全部数字在 BODY_Y / CARD_PAD / H_CTL / H_BTN 这几个常量里，别在页面里写魔数。
+//
+// 为什么输入框不带 WS_BORDER：系统给的是一圈深色 3D 边，和卡片完全不搭。
+// 改成"控件无边框 + 父窗口在 WM_PAINT 里画 1px 圆角矩形"，焦点态换个颜色就行。
+
+thread_local! {
+    /// 鼠标悬停中的控件。自绘按钮靠它决定要不要垫一层浅灰。
+    static HOVERED: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
+fn is_hovered(h: HWND) -> bool {
+    HOVERED.with(|v| v.borrow().contains(&h))
+}
+
+unsafe fn set_hovered(h: HWND, on: bool) {
+    let changed = HOVERED.with(|v| {
+        let mut v = v.borrow_mut();
+        let had = v.contains(&h);
+        if on && !had {
+            v.push(h);
+        }
+        if !on && had {
+            v.retain(|x| *x != h);
+        }
+        had != on
+    });
+    if changed {
+        InvalidateRect(h, std::ptr::null(), 0);
+    }
+}
+
+/// 自绘按钮的窗口过程：只补"悬停"这一件事，其余原样交回系统。
+/// 原类过程地址存在 `GWLP_USERDATA`（按钮不用户那 8 字节，借用安全）。
+unsafe extern "system" fn button_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    match msg {
+        WM_MOUSEMOVE => {
+            set_hovered(h, true);
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut t);
+        }
+        WM_MOUSELEAVE => set_hovered(h, false),
+        _ => {}
+    }
+    let old = GetWindowLongPtrW(h, GWLP_USERDATA);
+    if old == 0 {
+        return DefWindowProcW(h, msg, wp, lp);
+    }
+    let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        std::mem::transmute(old);
+    f(h, msg, wp, lp)
+}
+
+unsafe fn hook_button(h: HWND) {
+    let old = GetWindowLongPtrW(h, GWLP_WNDPROC);
+    SetWindowLongPtrW(h, GWLP_USERDATA, old);
+    SetWindowLongPtrW(
+        h,
+        GWLP_WNDPROC,
+        button_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT as usize
+            as isize,
+    );
+}
+
+/// 按钮长相。按 id 分流，不额外存一份状态。
+#[derive(Clone, Copy, PartialEq)]
+enum BtnKind {
+    Nav,
+    Primary,
+    Secondary,
+}
+
+fn btn_kind(id: usize) -> BtnKind {
+    if (ID_TAB_FIRST..ID_TAB_FIRST + PAGE_COUNT).contains(&id) {
+        BtnKind::Nav
+    } else if id == ID_SAVE {
+        BtnKind::Primary
+    } else {
+        BtnKind::Secondary
+    }
+}
+
+/// 焦点是否落在某个描边框里。父窗口画框、子控件画字，靠这个把焦点态对上。
+unsafe fn focus_in(hwnd: HWND, r: &RECT) -> bool {
+    let f = GetFocus();
+    if f.is_null() {
+        return false;
+    }
+    let mut wr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(f, &mut wr) == 0 {
+        return false;
+    }
+    let mut pts = [
+        POINT { x: wr.left, y: wr.top },
+        POINT { x: wr.right, y: wr.bottom },
+    ];
+    MapWindowPoints(std::ptr::null_mut(), hwnd, pts.as_mut_ptr(), 2);
+    pts[0].x >= r.left - 2
+        && pts[1].x <= r.right + 2
+        && pts[0].y >= r.top - 2
+        && pts[1].y <= r.bottom + 2
+}
+
+/// 整个窗口的重绘：左栏、内容底、页脚线、当前页的卡片与输入框描边。
+/// 子控件是独立的窗口，它们自己画；这里只画"底和框"。
+unsafe fn paint(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let cr = theme::client_rect(hwnd);
+
+    // 左栏
+    let side = RECT {
+        left: 0,
+        top: 0,
+        right: theme::SIDEBAR_W,
+        bottom: cr.bottom,
+    };
+    theme::fill(hdc, &side, theme::SIDEBAR_BG);
+    let edge = RECT {
+        left: theme::SIDEBAR_W - 1,
+        top: 0,
+        right: theme::SIDEBAR_W,
+        bottom: cr.bottom,
+    };
+    theme::fill(hdc, &edge, theme::BORDER);
+
+    // 内容区底色（纯白：卡片和输入框都落在这上面）
+    let body = RECT {
+        left: theme::SIDEBAR_W,
+        top: 0,
+        right: cr.right,
+        bottom: cr.bottom,
+    };
+    theme::fill(hdc, &body, theme::CONTENT_BG);
+
+    // 品牌区
+    let brand = RECT {
+        left: 22,
+        top: 22,
+        right: theme::SIDEBAR_W - 16,
+        bottom: 46,
+    };
+    theme::text(hdc, &brand, "inklink", theme::Font::Brand, theme::TEXT, DT_LEFT);
+    let tag = RECT {
+        left: 22,
+        top: 48,
+        right: theme::SIDEBAR_W - 16,
+        bottom: 68,
+    };
+    theme::text(hdc, &tag, "输入法设置", theme::Font::Small, theme::TEXT_MUTED, DT_LEFT);
+    let ver = RECT {
+        left: 22,
+        top: cr.bottom - 44,
+        right: theme::SIDEBAR_W - 16,
+        bottom: cr.bottom - 22,
+    };
+    let ver_text = format!("版本 {}", env!("CARGO_PKG_VERSION"));
+    theme::text(hdc, &ver, &ver_text, theme::Font::Small, theme::TEXT_MUTED, DT_LEFT);
+
+    // 页脚分隔线
+    let line = RECT {
+        left: theme::SIDEBAR_W,
+        top: cr.bottom - FOOTER_H,
+        right: cr.right,
+        bottom: cr.bottom - FOOTER_H + 1,
+    };
+    theme::fill(hdc, &line, theme::BORDER);
+
+    // 当前页的卡片与输入框
+    let page = CURRENT_PAGE.load(Ordering::Relaxed);
+    let cards: Vec<(usize, RECT)> = UI.with(|u| u.borrow().cards.clone());
+    let frames: Vec<(usize, RECT)> = UI.with(|u| u.borrow().frames.clone());
+    for (p, r) in cards {
+        if p == page {
+            theme::round_frame(hdc, &r, theme::RADIUS_CARD, theme::BORDER);
+        }
+    }
+    for (p, r) in frames {
+        if p != page {
+            continue;
+        }
+        let focused = focus_in(hwnd, &r);
+        theme::round_frame(
+            hdc,
+            &r,
+            theme::RADIUS_CTL,
+            if focused {
+                theme::ACCENT
+            } else {
+                theme::BORDER_INPUT
+            },
+        );
+        if focused {
+            // 焦点框加粗到 2px：只靠颜色区分，色弱用户看不出来
+            let inner = RECT {
+                left: r.left + 1,
+                top: r.top + 1,
+                right: r.right - 1,
+                bottom: r.bottom - 1,
+            };
+            theme::round_frame(hdc, &inner, theme::RADIUS_CTL - 1, theme::ACCENT);
+        }
+    }
+    EndPaint(hwnd, &ps);
+}
+
+/// 画一个自绘按钮。
+unsafe fn draw_owner_button(di: &DRAWITEMSTRUCT) {
+    if std::env::var_os("INKLINK_UI_DEBUG").is_some() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::temp_dir().join("inklink-ui.log"))
+        {
+            let _ = writeln!(
+                f,
+                "drawitem id={} item={:?} rect=({},{},{},{}) state={:X} text={}",
+                di.CtlID,
+                di.hwndItem,
+                di.rcItem.left,
+                di.rcItem.top,
+                di.rcItem.right,
+                di.rcItem.bottom,
+                di.itemState,
+                text_of(di.hwndItem)
+            );
+        }
+    }
+    let hdc = di.hDC;
+    let r = di.rcItem;
+    let id = di.CtlID as usize;
+    let pressed = di.itemState & ODS_SELECTED != 0;
+    let disabled = di.itemState & ODS_DISABLED != 0;
+    let label = text_of(di.hwndItem);
+    let kind = btn_kind(id);
+
+    match kind {
+        BtnKind::Nav => {
+            let selected = id.checked_sub(ID_TAB_FIRST) == Some(CURRENT_PAGE.load(Ordering::Relaxed));
+            theme::fill(hdc, &r, theme::SIDEBAR_BG);
+            let pill = RECT {
+                left: r.left + 2,
+                top: r.top + 1,
+                right: r.right - 2,
+                bottom: r.bottom - 1,
+            };
+            if selected {
+                theme::round_fill(hdc, &pill, theme::RADIUS_CTL, theme::CONTENT_BG);
+                theme::round_frame(hdc, &pill, theme::RADIUS_CTL, theme::BORDER);
+                // 左侧 3px 强调条：位置对齐文字中线，长度 18px
+                let mid = (pill.top + pill.bottom) / 2;
+                let bar = RECT {
+                    left: pill.left + 1,
+                    top: mid - 9,
+                    right: pill.left + 4,
+                    bottom: mid + 9,
+                };
+                theme::round_fill(hdc, &bar, 2, theme::ACCENT);
+            } else if is_hovered(di.hwndItem) {
+                theme::round_fill(hdc, &pill, theme::RADIUS_CTL, theme::HOVER_BG);
+            }
+            let tr = RECT {
+                left: pill.left + 16,
+                right: pill.right - 10,
+                ..pill
+            };
+            if selected {
+                theme::text(hdc, &tr, &label, theme::Font::NavBold, theme::ACCENT, DT_LEFT);
+            } else if disabled {
+                theme::text(hdc, &tr, &label, theme::Font::Nav, theme::DISABLED_TEXT, DT_LEFT);
+            } else {
+                theme::text(hdc, &tr, &label, theme::Font::Nav, theme::TEXT_SECONDARY, DT_LEFT);
+            }
+        }
+        BtnKind::Primary | BtnKind::Secondary => {
+            let hover = is_hovered(di.hwndItem);
+            let (bg, fg, font) = if disabled {
+                (theme::DISABLED_BG, theme::DISABLED_TEXT, theme::Font::Button)
+            } else if kind == BtnKind::Primary {
+                let bg = if pressed {
+                    theme::ACCENT_PRESSED
+                } else if hover {
+                    theme::ACCENT_HOVER
+                } else {
+                    theme::ACCENT
+                };
+                (bg, theme::rgb(0xFF, 0xFF, 0xFF), theme::Font::ButtonBold)
+            } else {
+                let bg = if pressed {
+                    theme::BTN_PRESSED
+                } else if hover {
+                    theme::BTN_HOVER
+                } else {
+                    theme::CONTENT_BG
+                };
+                (bg, theme::TEXT, theme::Font::Button)
+            };
+            theme::round_fill(hdc, &r, theme::RADIUS_CTL, bg);
+            if kind == BtnKind::Secondary {
+                theme::round_frame(
+                    hdc,
+                    &r,
+                    theme::RADIUS_CTL,
+                    if disabled {
+                        theme::BORDER
+                    } else {
+                        theme::BORDER_INPUT
+                    },
+                );
+            }
+            theme::text(hdc, &r, &label, font, fg, DT_CENTER);
+        }
+    }
+}
+
+/// 排版游标：一次只往一个页面里放控件，y 由调用方推进。
+///
+/// 用 `&RefCell<...>` 而不是 `&mut` 是为了让这些方法都能取 `&self` ——
+/// 否则每写一个控件都要在借用检查器里绕一圈。
+struct Form<'a> {
+    hwnd: HWND,
+    pages: &'a RefCell<[Vec<HWND>; PAGE_COUNT]>,
+    muted: &'a RefCell<Vec<HWND>>,
+    frames: &'a RefCell<Vec<(usize, RECT)>>,
+    cards: &'a RefCell<Vec<(usize, RECT)>>,
+    page: usize,
+    y: i32,
+    top: i32,
+}
+
+impl<'a> Form<'a> {
+    fn new(
+        hwnd: HWND,
+        pages: &'a RefCell<[Vec<HWND>; PAGE_COUNT]>,
+        muted: &'a RefCell<Vec<HWND>>,
+        frames: &'a RefCell<Vec<(usize, RECT)>>,
+        cards: &'a RefCell<Vec<(usize, RECT)>>,
+        page: usize,
+    ) -> Self {
+        Form {
+            hwnd,
+            pages,
+            muted,
+            frames,
+            cards,
+            page,
+            y: BODY_Y,
+            top: BODY_Y,
+        }
+    }
+
+    fn ix(&self) -> i32 {
+        CONTENT_X + CARD_PAD
+    }
+    fn iw(&self) -> i32 {
+        CONTENT_W - 2 * CARD_PAD
+    }
+
+    unsafe fn put(
+        &self,
+        class: &str,
+        text: &str,
+        style: u32,
+        (x, y, w, h): (i32, i32, i32, i32),
+        id: usize,
+        f: theme::Font,
+    ) -> HWND {
+        let c = child(class, text, style, x, y, w, h, self.hwnd, id);
+        SendMessageW(c, 0x0030 /* WM_SETFONT */, theme::font(f) as usize, 1);
+        if class == "BUTTON" {
+            hook_button(c);
+        }
+        if class == "EDIT" {
+            // 单行输入框左右各留 8px，不然字贴着描边
+            SendMessageW(c, EM_SETMARGINS, 0x0003, 8 | (8 << 16));
+        }
+        self.pages.borrow_mut()[self.page].push(c);
+        c
+    }
+
+    unsafe fn title(&self, t: &str) {
+        self.put(
+            "STATIC",
+            t,
+            0,
+            (CONTENT_X, 26, CONTENT_W, 30),
+            0,
+            theme::Font::Title,
+        );
+    }
+
+    unsafe fn desc(&self, t: &str) {
+        let c = self.put(
+            "STATIC",
+            t,
+            0,
+            (CONTENT_X, 58, CONTENT_W, 20),
+            0,
+            theme::Font::Small,
+        );
+        self.muted.borrow_mut().push(c);
+    }
+
+    /// 小标题（控件上方那行灰字）
+    unsafe fn caption(&self, t: &str, x: i32, y: i32, w: i32) -> HWND {
+        let c = self.put("STATIC", t, 0, (x, y, w, 16), 0, theme::Font::Small);
+        self.muted.borrow_mut().push(c);
+        c
+    }
+
+    /// 说明文字。`h` 给 18 单行、36 两行。
+    unsafe fn help(&self, t: &str, y: i32, h: i32) {
+        let c = self.put("STATIC", t, 0, (self.ix(), y, self.iw(), h), 0, theme::Font::Small);
+        self.muted.borrow_mut().push(c);
+    }
+
+    unsafe fn check(&self, t: &str, y: i32, id: usize) -> HWND {
+        self.put(
+            "BUTTON",
+            t,
+            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            (self.ix(), y, self.iw(), 22),
+            id,
+            theme::Font::Body,
+        )
+    }
+
+    unsafe fn radio(&self, t: &str, x: i32, y: i32, w: i32, id: usize) -> HWND {
+        self.put(
+            "BUTTON",
+            t,
+            WS_TABSTOP | BS_AUTORADIOBUTTON as u32,
+            (x, y, w, 22),
+            id,
+            theme::Font::Body,
+        )
+    }
+
+    /// 单行输入框。视觉高度 H_CTL，控件本体 20px 居中放置。
+    unsafe fn edit(&self, x: i32, y: i32, w: i32, id: usize, num: bool) -> HWND {
+        let mut style = WS_TABSTOP | ES_AUTOHSCROLL as u32;
+        if num {
+            style |= ES_NUMBER as u32;
+        }
+        let c = self.put("EDIT", "", style, (x + 6, y + 4, w - 12, 20), id, theme::Font::Body);
+        self.frames.borrow_mut().push((
+            self.page,
+            RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + H_CTL,
+            },
+        ));
+        c
+    }
+
+    unsafe fn edit_multi(&self, x: i32, y: i32, w: i32, h: i32, id: usize) -> HWND {
+        const ES_MULTILINE: u32 = 0x0004;
+        const ES_AUTOVSCROLL: u32 = 0x0040;
+        const WS_VSCROLL: u32 = 0x0020_0000;
+        let style = WS_TABSTOP | ES_AUTOHSCROLL as u32 | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL;
+        let c = self.put(
+            "EDIT",
+            "",
+            style,
+            (x + 6, y + 5, w - 12, h - 10),
+            id,
+            theme::Font::Body,
+        );
+        self.frames.borrow_mut().push((
+            self.page,
+            RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+        ));
+        c
+    }
+
+    /// 和输入框同高的小按钮（放在输入框右边成对出现）
+    unsafe fn small_button(&self, t: &str, x: i32, y: i32, w: i32, id: usize) -> HWND {
+        self.put(
+            "BUTTON",
+            t,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            (x, y, w, H_CTL),
+            id,
+            theme::Font::Button,
+        )
+    }
+
+    /// 只读、可选中复制的一行字（路径、网址）
+    unsafe fn readonly(&self, t: &str, x: i32, y: i32, w: i32) -> HWND {
+        self.put(
+            "EDIT",
+            t,
+            (ES_READONLY | ES_AUTOHSCROLL) as u32,
+            (x, y, w, 20),
+            0,
+            theme::Font::Body,
+        )
+    }
+
+    fn begin(&mut self) {
+        self.top = self.y;
+        self.y += CARD_PAD;
+    }
+
+    fn end(&mut self) {
+        let bottom = self.y + CARD_PAD - 8;
+        self.cards.borrow_mut().push((
+            self.page,
+            RECT {
+                left: CONTENT_X,
+                top: self.top,
+                right: CONTENT_X + CONTENT_W,
+                bottom,
+            },
+        ));
+        self.y = bottom + CARD_GAP;
+    }
+
+    /// 页脚的「生效时机」：固定在分隔线上方，和状态行组成一条底栏。
+    /// 曾经试过"跟在最后一张卡片后面"，结果内容少的页（输入）中间空一大片、
+    /// 一句话悬在半空，更像没做完 —— 还是让底部成一条整齐的带子。
+    /// 会议页内容多，不调用它。
+    unsafe fn note(&self, t: &str) {
+        let c = self.put(
+            "STATIC",
+            t,
+            0,
+            (CONTENT_X, 460, CONTENT_W, 32),
+            0,
+            theme::Font::Small,
+        );
+        self.muted.borrow_mut().push(c);
     }
 }
 
 unsafe fn build_ui(hwnd: HWND) {
-    let font = GetStockObject(DEFAULT_GUI_FONT) as HGDIOBJ;
-    // 每个控件建好就记进它所属的页；页签、分隔线、状态行、底部按钮不属于任何页（None）
+    // 先摆一个空的：下面每个页块都通过 `UI.with` 往里写单个句柄，
+    // 最后再补上句柄表（nav / pages / cards…）。不然页块里的写入会被末尾的
+    // `*u = Ui { .. }` 整个覆盖掉 —— 那种 bug 编译不会报，只会表现为"控件拿不到"。
+    UI.with(|u| *u.borrow_mut() = Ui::default());
     let pages: RefCell<[Vec<HWND>; PAGE_COUNT]> = RefCell::new(Default::default());
-    let make = |page: Option<usize>,
-                class: &str,
-                text: &str,
-                style: u32,
-                (x, y, w, h): (i32, i32, i32, i32),
-                id: usize|
+    let muted: RefCell<Vec<HWND>> = RefCell::new(Vec::new());
+    let frames: RefCell<Vec<(usize, RECT)>> = RefCell::new(Vec::new());
+    let cards: RefCell<Vec<(usize, RECT)>> = RefCell::new(Vec::new());
+
+    // 不属于任何页的控件（页脚）：单独一个工厂
+    let chrome = |class: &str,
+                  text: &str,
+                  style: u32,
+                  (x, y, w, h): (i32, i32, i32, i32),
+                  id: usize,
+                  f: theme::Font|
      -> HWND {
         let c = child(class, text, style, x, y, w, h, hwnd, id);
-        SendMessageW(c, 0x0030 /* WM_SETFONT */, font as usize, 1);
-        if let Some(p) = page {
-            pages.borrow_mut()[p].push(c);
+        unsafe {
+            SendMessageW(c, 0x0030, theme::font(f) as usize, 1);
+            if class == "BUTTON" {
+                hook_button(c);
+            }
         }
         c
     };
-    let label =
-        |p: usize, t: &str, x: i32, y: i32, w: i32| make(Some(p), "STATIC", t, 0, (x, y, w, 18), 0);
-    // 两行高的说明（STATIC 默认自动折行）
-    let para = |p: usize, t: &str, y: i32| make(Some(p), "STATIC", t, 0, (X0, y, PAGE_W, 36), 0);
-    let when = |p: usize, t: &str| para(p, t, Y_WHEN);
-    let num = |p: usize, x: i32, y: i32, w: i32, id: usize| {
-        let style = WS_BORDER | WS_TABSTOP | ES_NUMBER as u32;
-        make(Some(p), "EDIT", "", style, (x, y, w, 22), id)
-    };
-    // 文本输入框：地址、模型名、目录是字符串，不能带 ES_NUMBER，长内容要能横向滚动
-    let text = |p: usize, x: i32, y: i32, w: i32, id: usize| {
-        let style = WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32;
-        make(Some(p), "EDIT", "", style, (x, y, w, 22), id)
-    };
-    let check = |p: usize, t: &str, y: i32, id: usize| {
-        let style = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
-        make(Some(p), "BUTTON", t, style, (X0, y, PAGE_W, 20), id)
-    };
-    // 只读、无边框的输入框：看着像一行字，但能选中复制（路径、网址）
-    let copyable = |p: usize, t: &str, y: i32| {
-        let style = (ES_READONLY | ES_AUTOHSCROLL) as u32;
-        make(Some(p), "EDIT", t, style, (X0 + 18, y, PAGE_W - 18, 20), 0)
-    };
-    let button = |page: Option<usize>, t: &str, x: i32, y: i32, w: i32, id: usize| {
-        make(page, "BUTTON", t, WS_TABSTOP, (x, y, w, 26), id)
-    };
 
-    // ── 页签 ──────────────────────────────────────────────
-    // 不用 comctl32 的 TabCtrl（要 InitCommonControlsEx + manifest）：一排
-    // BS_PUSHLIKE 的单选按钮就是页签，按下去的那个是当前页。
-    let mut tabs = Vec::with_capacity(PAGE_COUNT);
+    // ── 左侧栏 ────────────────────────────────────────────
+    let mut nav = Vec::with_capacity(PAGE_COUNT);
     for (i, t) in PAGE_TITLES.iter().enumerate() {
-        // 第一个带 WS_GROUP + WS_TABSTOP：Tab 键进到页签这一组，方向键在组内切页
-        let first = if i == 0 { WS_GROUP | WS_TABSTOP } else { 0 };
-        let style = first | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
-        // 宽度按页数摊：7 页时每格 82，8 页时每格 72（12 + 7*72 + 70 = 586 < 588）
-        let step = (CLIENT_W - 24) / PAGE_COUNT as i32;
-        let x = 12 + i as i32 * step;
-        tabs.push(make(
-            None,
+        let c = chrome(
             "BUTTON",
             t,
-            style,
-            (x, 12, step - 2, 28),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            (
+                12,
+                82 + i as i32 * 36,
+                theme::SIDEBAR_W - 24,
+                32,
+            ),
             ID_TAB_FIRST + i,
-        ));
+            theme::Font::Nav,
+        );
+        nav.push(c);
     }
-    // 分隔线（SS_ETCHEDHORZ = 0x10）。带 WS_GROUP：页签那一组到这里为止
-    make(
-        None,
-        "STATIC",
-        "",
-        WS_GROUP | 0x10,
-        (12, 50, CLIENT_W - 24, 2),
-        0,
-    );
+
     // ── 1 输入 ────────────────────────────────────────────
-    let p = PAGE_INPUT;
-    label(p, "每页候选", X0, 72, 70);
-    let cols = num(p, X0 + 76, 68, 44, ID_COLS);
-    label(p, "列 ×", X0 + 128, 72, 34);
-    let rows = num(p, X0 + 166, 68, 44, ID_ROWS);
-    label(p, "行", X0 + 218, 72, 24);
-    label(
-        p,
-        "列数 3–9，行数 1–9。收起时只显示 1 行，展开后显示这里设的行数。",
-        X0,
-        100,
-        PAGE_W,
-    );
-    let hint = check(
-        p,
-        "联想条（上屏一个词后，在下方给出后面常接的词）",
-        136,
-        ID_HINT,
-    );
-    label(
-        p,
-        "默认关：联想条会挡在光标下方，只想安静打字就不用开。",
-        X0 + 18,
-        160,
-        PAGE_W - 18,
-    );
-    when(
-        p,
-        "生效时机：立即。点「保存」后，下一次按键、下一次上屏就按新设置来，不用重启。",
-    );
+    {
+        let p = PAGE_INPUT;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("输入");
+        f.desc("候选怎么排，上屏之后要不要接着给联想。");
+
+        f.begin();
+        let mut cy = f.y;
+        f.caption("候选列数", f.ix(), cy, 120);
+        f.caption("候选行数", f.ix() + 150, cy, 120);
+        cy += 20;
+        let cols = f.edit(f.ix(), cy, 72, ID_COLS, true);
+        let rows = f.edit(f.ix() + 150, cy, 72, ID_ROWS, true);
+        cy += H_CTL + 10;
+        f.help(
+            "列 3–9，行 1–9。候选窗收起时只显示 1 行，展开后显示这里设的行数。",
+            cy,
+            18,
+        );
+        cy += 18;
+        f.y = cy;
+        f.end();
+
+        f.begin();
+        cy = f.y;
+        let hint = f.check("上屏一个词后，在下方给出后面常接的词", cy, ID_HINT);
+        cy += 26;
+        f.help("默认关：它挡在光标下方，只想安静打字就不用开。", cy, 18);
+        cy += 18;
+        f.y = cy;
+        f.end();
+        f.note("生效时机：立即。点「保存」后，下一次按键、下一次上屏就按新设置来，不用重启。");
+
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.cols = cols;
+            u.rows = rows;
+            u.hint = hint;
+        });
+    }
 
     // ── 2 外观 ────────────────────────────────────────────
-    let p = PAGE_LOOK;
-    let dark = check(p, "暗色主题（候选窗、浮条、☰ 菜单一起变）", 70, ID_DARK);
-    label(
-        p,
-        "这个设置窗口本身用的是系统控件，不跟着变暗。",
-        X0 + 18,
-        94,
-        PAGE_W - 18,
-    );
-    when(
-        p,
-        "生效时机：立即。点「保存」后，候选窗、浮条、菜单下一次重绘时换成新主题。",
-    );
+    {
+        let p = PAGE_LOOK;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("外观");
+        f.desc("候选窗、浮条、菜单的配色。");
+        f.begin();
+        let mut cy = f.y;
+        let dark = f.check("暗色主题（候选窗、浮条、菜单一起变）", cy, ID_DARK);
+        cy += 26;
+        f.help(
+            "这个设置窗口固定浅色：它是系统控件搭的，做两套配色只会两边都不像。暗色只作用于输入法自己的窗口。",
+            cy,
+            36,
+        );
+        cy += 36;
+        f.y = cy;
+        f.end();
+        f.note("生效时机：立即。点「保存」后，候选窗、浮条、菜单下一次重绘时换成新主题。");
+        UI.with(|u| u.borrow_mut().dark = dark);
+    }
 
     // ── 3 学习 ────────────────────────────────────────────
-    let p = PAGE_LEARN;
-    let learn = check(
-        p,
-        "从我的输入里学词（关掉就完全不记，只查不学）",
-        70,
-        ID_LEARN,
-    );
-    label(
-        p,
-        "误选撤回窗口（毫秒；0 = 关掉撤回，最大 10000）",
-        X0,
-        112,
-        PAGE_W,
-    );
-    let undo = num(p, X0, 134, 80, ID_UNDO);
-    para(
-        p,
-        "上屏之后在这段时间内用退格把刚打出来的字删光，输入法就当作选错了，这次的选择不会被记住。",
-        166,
-    );
-    when(
-        p,
-        "生效时机：立即。点「保存」后，下一次选词、下一次退格就按新设置来。",
-    );
+    {
+        let p = PAGE_LEARN;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("学习");
+        f.desc("从你的输入里攒个人词库，还是只查不学。");
+        f.begin();
+        let mut cy = f.y;
+        let learn = f.check("从我的输入里学词（关掉就完全不记，只查不学）", cy, ID_LEARN);
+        cy += 26;
+        f.help("学到的词只存在本机，不上传。", cy, 18);
+        cy += 18;
+        f.y = cy;
+        f.end();
+
+        f.begin();
+        cy = f.y;
+        f.caption("误选撤回窗口（毫秒）", f.ix(), cy, 260);
+        cy += 20;
+        let undo = f.edit(f.ix(), cy, 96, ID_UNDO, true);
+        cy += H_CTL + 10;
+        f.help(
+            "上屏之后在这段时间内用退格把刚打出来的字删光，输入法就当作选错了，这次选择不会被记住。0 = 关掉，最大 10000。",
+            cy,
+            36,
+        );
+        cy += 36;
+        f.y = cy;
+        f.end();
+        f.note("生效时机：立即。点「保存」后，下一次选词、下一次退格就按新设置来。");
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.learn = learn;
+            u.undo = undo;
+        });
+    }
 
     // ── 4 词库 ────────────────────────────────────────────
-    let p = PAGE_CORPUS;
-    label(p, "笔记目录（Obsidian 库；留空 = 不启用）", X0, 72, PAGE_W);
-    let corpus = text(p, X0, 94, PAGE_W - 116, ID_CORPUS);
-    button(Some(p), "立即导入", X0 + PAGE_W - 104, 92, 104, ID_IMPORT);
-    para(
-        p,
-        "导入会把笔记里的词汇整理成语料表（%LOCALAPPDATA%\\inklink\\corpus.tsv，只存在本机），让这些词能出现在候选里。",
-        130,
-    );
-    label(
-        p,
-        "点「保存」时如果填了目录，也会顺手导入一次。导入结果显示在窗口下方。",
-        X0,
-        172,
-        PAGE_W,
-    );
-    when(p, CORPUS_WHEN);
+    {
+        let p = PAGE_CORPUS;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("词库");
+        f.desc("把 Obsidian 笔记里的词导进候选。");
+        f.begin();
+        let mut cy = f.y;
+        f.caption("笔记目录（Obsidian 库 · 留空 = 不启用）", f.ix(), cy, 460);
+        cy += 20;
+        let corpus = f.edit(f.ix(), cy, f.iw() - 112, ID_CORPUS, false);
+        let _import = f.small_button("立即导入", f.ix() + f.iw() - 104, cy, 104, ID_IMPORT);
+        cy += H_CTL + 10;
+        f.help(
+            "导入会把笔记里的词汇整理成语料表，只存在本机；之后这些词就能出现在候选里。目录留空 = 不启用。",
+            cy,
+            36,
+        );
+        cy += 36;
+        f.help("点「保存」时如果填了目录，也会顺手导入一次。结果显示在窗口下方。", cy, 18);
+        cy += 18;
+        f.y = cy;
+        f.end();
+        f.note(CORPUS_WHEN);
+        UI.with(|u| u.borrow_mut().corpus = corpus);
+    }
 
     // ── 5 AI ──────────────────────────────────────────────
-    let p = PAGE_AI;
-    label(
-        p,
-        "选中一段文字，再点浮条 ☰ 里的「翻译 / 改写 / 续写」。",
-        X0,
-        70,
-        PAGE_W,
-    );
-    let ai_enable = check(p, "启用 AI（会连到你填的接口地址）", 94, ID_AI_ENABLE);
-    label(p, "提供商", X0, 130, 66);
-    let ai_provider = make(
-        Some(p),
-        "COMBOBOX",
-        "",
-        0x0003 | WS_TABSTOP, // CBS_DROPDOWNLIST
-        (X0 + 70, 126, 160, 200),
-        ID_AI_PROVIDER,
-    );
-    for pr in AI_PROVIDERS {
-        SendMessageW(
-            ai_provider,
-            CB_ADDSTRING,
-            0,
-            wide_static(pr).as_ptr() as isize,
+    {
+        let p = PAGE_AI;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("AI");
+        f.desc("选中一段文字，再点浮条里的翻译 / 改写 / 续写。");
+        f.begin();
+        let mut cy = f.y;
+        let ai_enable = f.check("启用 AI（会连到你填的接口地址）", cy, ID_AI_ENABLE);
+        cy += 26;
+
+        f.caption("提供商", f.ix(), cy, 200);
+        cy += 20;
+        let prov_ollama = f.radio("本机 Ollama", f.ix(), cy, 150, ID_AI_PROVIDER_OLLAMA);
+        let prov_openai = f.radio("OpenAI 兼容接口", f.ix() + 150, cy, 220, ID_AI_PROVIDER_OPENAI);
+        cy += 30;
+
+        f.caption("接口地址", f.ix(), cy, 200);
+        cy += 20;
+        let ai_endpoint = f.edit(f.ix(), cy, f.iw(), ID_AI_ENDPOINT, false);
+        cy += H_CTL + 12;
+
+        f.caption("模型名", f.ix(), cy, 200);
+        cy += 20;
+        let ai_model = f.edit(f.ix(), cy, f.iw(), ID_AI_MODEL, false);
+        cy += H_CTL + 12;
+
+        f.caption("API Key", f.ix(), cy, 200);
+        cy += 20;
+        let ai_key = f.edit(f.ix(), cy, f.iw(), ID_AI_KEY, false);
+        cy += H_CTL + 10;
+
+        f.help(
+            "ollama 不用填 Key。Key 只存在本机注册表（HKCU）里，不写日志、不上传。",
+            cy,
+            18,
         );
+        cy += 18;
+        f.y = cy;
+        f.end();
+        f.note("生效时机：下一次 AI 请求。点「保存」后，下次在浮条里点翻译 / 改写 / 续写就用新设置。");
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.ai_enable = ai_enable;
+            u.ai_provider_ollama = prov_ollama;
+            u.ai_provider_openai = prov_openai;
+            u.ai_endpoint = ai_endpoint;
+            u.ai_model = ai_model;
+            u.ai_key = ai_key;
+        });
     }
-    label(
-        p,
-        "ollama = 本机的 Ollama；openai = 任意 OpenAI 兼容接口（DeepSeek、智谱、月之暗面、OpenAI 官方）",
-        X0,
-        158,
-        PAGE_W,
-    );
-    label(p, "接口地址", X0, 192, 66);
-    let ai_endpoint = text(p, X0 + 70, 188, PAGE_W - 70, ID_AI_ENDPOINT);
-    label(p, "模型名", X0, 224, 66);
-    let ai_model = text(p, X0 + 70, 220, PAGE_W - 70, ID_AI_MODEL);
-    label(p, "API Key", X0, 256, 66);
-    let ai_key = text(p, X0 + 70, 252, PAGE_W - 70, ID_AI_KEY);
-    label(
-        p,
-        "ollama 不用填。Key 保存在本机注册表（HKCU）里。",
-        X0 + 70,
-        280,
-        PAGE_W - 70,
-    );
-    when(
-        p,
-        "生效时机：下一次 AI 请求。点「保存」后，下次在浮条里点翻译 / 改写 / 续写就用新设置。",
-    );
 
     // ── 6 会议 ────────────────────────────────────────────
-    // 线上：粘邀请 → 唤起客户端；线下：麦克风录音 → 会后转写。
-    // 这一页没有要保存的配置，所以不参与 load_config / read_form。
-    let p = PAGE_MEETING;
-    label(p, "线上会议：把邀请整段粘进来（微信/短信里的文字都行）", X0, 66, PAGE_W);
-    const ES_MULTILINE: u32 = 0x0004;
-    const ES_AUTOVSCROLL: u32 = 0x0040;
-    const WS_VSCROLL: u32 = 0x0020_0000;
-    let meeting_style = (WS_BORDER | WS_TABSTOP) as u32 | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL;
-    let meeting_invite = make(
-        Some(p),
-        "EDIT",
-        "",
-        meeting_style,
-        (X0, 88, PAGE_W, 76),
-        ID_MEETING_INVITE,
-    );
-    let _join = button(Some(p), "解析并入会", X0, 172, 116, ID_MEETING_JOIN);
-    let join_rec = button(Some(p), "入会并听记", X0 + 128, 172, 116, ID_MEETING_JOIN_REC);
-    let _schedule = button(Some(p), "排期听记（会前 5 分钟提醒）", X0, 200, 200, ID_MEETING_SCHEDULE);
-    let _cancel = button(Some(p), "取消排期", X0 + 208, 200, 96, ID_MEETING_CANCEL);
-    // 这段说明吞掉了原来那行「生效时机」：会议页控件密，两行字原本被下面的按钮压住
-    // （既有的排版重叠，2026-12 顺手修掉）。
-    make(
-        Some(p),
-        "STATIC",
-        "「解析并入会」只唤起客户端；「入会并听记」立刻开录；「排期听记」按邀请里的会议时间排提醒——会前 5 分钟弹框问你「替我入会」还是「我自己来」，选替你就自动入会、录音、到点自动停、转写归档。录音不上传；录音目录留空 = %LOCALAPPDATA%\\inklink\\record。",
-        0,
-        (X0, 232, PAGE_W, 54),
-        0,
-    );
-    label(
-        p,
-        "线下会议：点「开始录音」用麦克风录，结束后点「转写录音」出文字稿",
-        X0,
-        290,
-        PAGE_W,
-    );
-    label(p, "录音目录", X0, 316, 76);
-    let record_dir = text(p, X0 + 80, 312, PAGE_W - 80, ID_REC_DIR);
-    // 会议记录目录与「词库」页的笔记目录分开：前者是纪要归档地，后者是语料导入源。
-    // 2026-12-02 教训：以前只有 NotesDir，用户改会议归档把词库导入源一起改了。
-    label(p, "会议记录目录", X0, 344, 96);
-    let meeting_dir = text(p, X0 + 100, 340, PAGE_W - 100, ID_MEETING_DIR);
-    let rec_toggle = button(Some(p), "开始录音", X0, 366, 116, ID_REC_TOGGLE);
-    let rec_transcribe = button(Some(p), "转写录音", X0 + 128, 366, 116, ID_REC_TRANSCRIBE);
+    {
+        let p = PAGE_MEETING;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("会议");
+        f.desc("线上会议一键入会听记，线下会议录音后转写。");
+
+        f.begin();
+        let mut cy = f.y;
+        f.caption(
+            "线上会议：把邀请整段粘进来（微信 / 短信里的文字都行）",
+            f.ix(),
+            cy,
+            420,
+        );
+        cy += 20;
+        let meeting_invite = f.edit_multi(f.ix(), cy, f.iw(), 72, ID_MEETING_INVITE);
+        cy += 72 + 10;
+        let _join = f.small_button("解析并入会", f.ix(), cy, 108, ID_MEETING_JOIN);
+        let join_rec = f.small_button("入会并听记", f.ix() + 116, cy, 108, ID_MEETING_JOIN_REC);
+        let _schedule = f.small_button("排期听记", f.ix() + 232, cy, 96, ID_MEETING_SCHEDULE);
+        let _cancel = f.small_button("取消排期", f.ix() + 336, cy, 88, ID_MEETING_CANCEL);
+        cy += H_CTL + 10;
+        f.help(
+            "排期会在会前 5 分钟弹框问你要不要替你入会；选替你就自动入会、录音、到点自动停、转写归档。",
+            cy,
+            18,
+        );
+        cy += 18;
+        f.y = cy;
+        f.end();
+
+        f.begin();
+        cy = f.y;
+        f.caption("录音目录（留空 = %LOCALAPPDATA%\\inklink\\record）", f.ix(), cy, 460);
+        cy += 20;
+        let record_dir = f.edit(f.ix(), cy, f.iw(), ID_REC_DIR, false);
+        cy += H_CTL + 10;
+        f.caption("会议记录目录（留空 = 跟随词库页的笔记目录）", f.ix(), cy, 460);
+        cy += 20;
+        let meeting_dir = f.edit(f.ix(), cy, f.iw(), ID_MEETING_DIR, false);
+        cy += H_CTL + 10;
+        let rec_toggle = f.small_button("开始录音", f.ix(), cy, 108, ID_REC_TOGGLE);
+        let rec_transcribe = f.small_button("转写录音", f.ix() + 116, cy, 108, ID_REC_TRANSCRIBE);
+        cy += H_CTL;
+        f.y = cy;
+        f.end();
+
+        // 会议页控件多，这一页不放「生效时机」（会和卡片挤在一起）
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.meeting_invite = meeting_invite;
+            u.meeting_join_rec = join_rec;
+            u.record_dir = record_dir;
+            u.meeting_dir = meeting_dir;
+            u.rec_toggle = rec_toggle;
+            u.rec_transcribe = rec_transcribe;
+        });
+    }
 
     // ── 7 语音 ────────────────────────────────────────────
-    // 模型不随安装包走（30 MB + 229 MB，进包等于逼所有人下），所以新装机器上
-    // 点浮条麦克风是没反应的。这一页就是那个「补一下」：看缺什么、点一下、看进度。
-    let p = PAGE_VOICE;
-    label(
-        p,
-        "语音要模型才能用。只下一次，之后全程离线：不上传、不联网。",
-        X0,
-        68,
-        PAGE_W,
-    );
-    label(
-        p,
-        "省电档听写 —— 说话上屏用，词准度一般，30 MB，老机器也带得动",
-        X0,
-        100,
-        PAGE_W,
-    );
-    let voice_state_dic = label(p, "", X0 + 18, 122, PAGE_W - 140);
-    let voice_dl_dic = button(Some(p), "下载", X0 + PAGE_W - 104, 116, 104, ID_VOICE_DICTATION);
-    label(
-        p,
-        "会议转写 —— 会议纪要、录音转写用，229 MB，专有名词准得多",
-        X0,
-        158,
-        PAGE_W,
-    );
-    let voice_state_meet = label(p, "", X0 + 18, 180, PAGE_W - 140);
-    let voice_dl_meet = button(Some(p), "下载", X0 + PAGE_W - 104, 174, 104, ID_VOICE_MEETING);
-    label(p, "模型目录", X0, 212, 76);
-    // 路径单独一行：和标签挤在同一行会被标签压住（第一版就压住了）
-    let voice_dir = copyable(p, "", 232);
-    let voice_progress = make(Some(p), "STATIC", "", 0, (X0, 258, PAGE_W, 44), 0);
-    when(
-        p,
-        "生效时机：下完就能用，不用重启。浮条麦克风 →「语音上屏」用省电档；「会议录音」会后转写用会议转写档。换机器或清空 %LOCALAPPDATA% 后要重下一次。",
-    );
+    {
+        let p = PAGE_VOICE;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("语音");
+        f.desc("语音要模型才能用。只下一次，之后全程离线：不上传、不联网。");
+        f.begin();
+        let mut cy = f.y;
+
+        // 一行一个档位：上面是档位名，下面左侧是状态、右侧是按钮。
+        // 行高 62（22 标题 + 40 状态/按钮），给足才不会和下一行标题叠上。
+        f.caption("省电档听写 · 约 30 MB · 说话上屏用，词准度一般", f.ix(), cy, 380);
+        cy += 22;
+        let state_dic = f.put(
+            "STATIC",
+            "未检测",
+            0,
+            (f.ix(), cy + 5, f.iw() - 120, 20),
+            0,
+            theme::Font::Small,
+        );
+        muted.borrow_mut().push(state_dic);
+        let dl_dic = f.small_button("下载", f.ix() + f.iw() - 104, cy, 104, ID_VOICE_DICTATION);
+        cy += 46;
+
+        f.caption("会议转写 · 约 229 MB · 会议纪要、录音转写用，专有名词准得多", f.ix(), cy, 460);
+        cy += 22;
+        let state_meet = f.put(
+            "STATIC",
+            "未检测",
+            0,
+            (f.ix(), cy + 5, f.iw() - 120, 20),
+            0,
+            theme::Font::Small,
+        );
+        muted.borrow_mut().push(state_meet);
+        let dl_meet = f.small_button("下载", f.ix() + f.iw() - 104, cy, 104, ID_VOICE_MEETING);
+        cy += 46;
+
+        f.caption("模型目录", f.ix(), cy, 200);
+        cy += 20;
+        let voice_dir = f.readonly("", f.ix(), cy, f.iw());
+        cy += 26;
+
+        let progress = f.put(
+            "STATIC",
+            "",
+            0,
+            (f.ix(), cy, f.iw(), 36),
+            0,
+            theme::Font::Small,
+        );
+        muted.borrow_mut().push(progress);
+        cy += 36;
+        f.y = cy;
+        f.end();
+        f.note("生效时机：下完就能用，不用重启。浮条麦克风 →「语音上屏」用省电档；「会议录音」会后转写用会议转写档。");
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.voice_state_dic = state_dic;
+            u.voice_state_meet = state_meet;
+            u.voice_dl_dic = dl_dic;
+            u.voice_dl_meet = dl_meet;
+            u.voice_dir = voice_dir;
+            u.voice_progress = progress;
+        });
+    }
 
     // ── 8 关于 ────────────────────────────────────────────
-    let p = PAGE_ABOUT;
-    label(
-        p,
-        &format!("inklink {}", env!("CARGO_PKG_VERSION")),
-        X0,
-        72,
-        PAGE_W,
-    );
-    label(p, "Windows 上的开源中文输入法。", X0, 96, PAGE_W);
-    label(
-        p,
-        "许可证：GPL-3.0（基础词库衍生自 rime-ice，同为 GPL-3.0）",
-        X0,
-        130,
-        PAGE_W,
-    );
-    para(
-        p,
-        "诊断工具：出问题时双击它，会在桌面生成 inklink-诊断-<时间>.txt，把这个文件发给开发者。",
-        164,
-    );
-    copyable(p, DIAGNOSE_PATH, 202);
-    label(p, "项目主页", X0, 236, PAGE_W);
-    copyable(p, PROJECT_URL, 258);
+    {
+        let p = PAGE_ABOUT;
+        let mut f = Form::new(hwnd, &pages, &muted, &frames, &cards, p);
+        f.title("关于");
+        f.desc("Windows 上的开源中文输入法。");
+        f.begin();
+        let mut cy = f.y;
+        f.put(
+            "STATIC",
+            &format!("inklink {}", env!("CARGO_PKG_VERSION")),
+            0,
+            (f.ix(), cy, f.iw(), 22),
+            0,
+            theme::Font::Section,
+        );
+        cy += 26;
+        f.help("许可证：GPL-3.0（基础词库衍生自 rime-ice，同为 GPL-3.0）", cy, 18);
+        cy += 26;
+        f.caption("出问题时运行诊断工具，它会生成一份报告", f.ix(), cy, 420);
+        cy += 20;
+        f.readonly(DIAGNOSE_PATH, f.ix(), cy, f.iw());
+        cy += 30;
+        f.caption("项目主页", f.ix(), cy, 200);
+        cy += 20;
+        f.readonly(PROJECT_URL, f.ix(), cy, f.iw());
+        cy += 26;
+        f.y = cy;
+        f.end();
+    }
 
-    // ── 底部：所有页共用 ──────────────────────────────────
-    make(None, "STATIC", "", 0x10, (12, 398, CLIENT_W - 24, 2), 0);
-    let status = make(
-        None,
+    // ── 底部：状态行 + 三个按钮 ────────────────────────────
+    let status = chrome(
         "STATIC",
-        "改完点「保存」。每页底部写着改完什么时候生效。",
+        "改完点「保存」。每页的说明里写着改动什么时候生效。",
         0,
-        (X0, 404, PAGE_W, 32),
+        (CONTENT_X, 506, CONTENT_W - 240, 32),
         0,
+        theme::Font::Small,
     );
-    button(None, "保存", X0, 440, 84, ID_SAVE);
-    button(None, "恢复默认", X0 + 92, 440, 96, ID_RESET);
-    button(None, "关闭", X0 + PAGE_W - 84, 440, 84, ID_CLOSE);
+    muted.borrow_mut().push(status);
 
-    let ui = Ui {
-        cols,
-        rows,
-        dark,
-        learn,
-        undo,
-        ai_enable,
-        ai_endpoint,
-        ai_model,
-        ai_provider,
-        ai_key,
-        hint,
-        corpus,
-        record_dir,
-        meeting_dir,
-        meeting_invite,
-        rec_toggle,
-        rec_transcribe,
-        meeting_join_rec: join_rec,
-        voice_state_dic,
-        voice_state_meet,
-        voice_dl_dic,
-        voice_dl_meet,
-        voice_progress,
-        voice_dir,
-        status,
-        tabs,
-        pages: pages.into_inner(),
-    };
-    fill_form(&ui, &load_config());
-    show_page(&ui, PAGE_INPUT);
-    UI.with(|u| *u.borrow_mut() = ui);
+    let by = CLIENT_H - FOOTER_H + 22;
+    let save_x = CONTENT_X + CONTENT_W - 92;
+    let _save = chrome("BUTTON", "保存", WS_TABSTOP | BS_OWNERDRAW as u32, (save_x, by, 92, H_BTN), ID_SAVE, theme::Font::Button);
+    let close_x = save_x - 8 - 76;
+    let _close = chrome("BUTTON", "关闭", WS_TABSTOP | BS_OWNERDRAW as u32, (close_x, by, 76, H_BTN), ID_CLOSE, theme::Font::Button);
+    let reset_x = close_x - 8 - 104;
+    let _reset = chrome("BUTTON", "恢复默认", WS_TABSTOP | BS_OWNERDRAW as u32, (reset_x, by, 104, H_BTN), ID_RESET, theme::Font::Button);
+
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.status = status;
+        u.hwnd = hwnd;
+        u.nav = nav;
+        u.pages = pages.into_inner();
+        u.cards = cards.into_inner();
+        u.frames = frames.into_inner();
+        u.muted = muted.into_inner();
+    });
+    fill_form(&UI.with(|u| u.borrow().to_snapshot()), &load_config());
+    show_page(&UI.with(|u| u.borrow().to_snapshot()), PAGE_INPUT);
 }
+
 // ── 导入后重启引擎（任务 C，方案 1）────────────────────────────
 //
 // 引擎只在启动时读 corpus.tsv / entities.tsv，导入完不重启就等于没导。
@@ -1843,17 +2476,6 @@ fn on_meeting_cancel() {
     }
 }
 
-/// STATIC 控件的背景刷子。
-///
-/// 系统给的默认背景是按钮灰（COLOR_BTNFACE），一块块灰底贴在白页面上很脏 ——
-/// 2026-12-13 截语音页的图才看见（输入页早就有，只是一直没人盯）。返回白刷子后
-/// 标签就"贴"在页面上了。只建一次，进程退出才释放。
-fn white_brush() -> HBRUSH {
-    use std::sync::OnceLock;
-    static B: OnceLock<usize> = OnceLock::new();
-    *B.get_or_init(|| unsafe { CreateSolidBrush(0x00FF_FFFF) as usize }) as HBRUSH
-}
-
 fn set_status(msg: &str) {
     UI.with(|u| unsafe { set_text(u.borrow().status, msg) });
 }
@@ -1914,14 +2536,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             build_ui(hwnd);
             0
         }
-        WM_CTLCOLORSTATIC => {
-            let hdc = wp as HDC;
-            unsafe {
-                SetBkMode(hdc, 1 /* TRANSPARENT */);
-                SetTextColor(hdc, 0x0000_0000);
-            }
-            white_brush() as LRESULT
-        }
         WM_COMMAND => {
             match (wp & 0xFFFF) as usize {
                 ID_SAVE => on_save(hwnd),
@@ -1940,7 +2554,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let ui = UI.with(|u| u.borrow().to_snapshot());
                     apply_ai_enabled(
                         ui.ai_enable,
-                        ui.ai_provider,
+                        [ui.ai_provider_ollama, ui.ai_provider_openai],
                         ui.ai_endpoint,
                         ui.ai_model,
                         ui.ai_key,
@@ -1966,7 +2580,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             }
+            // 输入框 / 复选框的焦点变化：描边和焦点态要跟着变。
+            // 通知码在高 16 位，被上面的 `wp & 0xFFFF` 丢掉了，所以这里单独取。
+            let note = ((wp >> 16) & 0xFFFF) as u32;
+            if matches!(note, 0x0100 | 0x0200 | 0x0006 | 0x0007) {
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            }
             0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            unsafe { paint(hwnd) };
+            0
+        }
+        WM_DRAWITEM => {
+            if lp != 0 {
+                unsafe { draw_owner_button(&*(lp as *const DRAWITEMSTRUCT)) };
+            }
+            0
+        }
+        // 子控件要白底 + 我们自己的字色。系统默认给的是按钮灰（COLOR_BTNFACE），
+        // 白页面上一块块灰，看着像没擦干净。
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            let hdc = wp as HDC;
+            let ctl = lp as HWND;
+            let label_muted = msg == WM_CTLCOLORSTATIC
+                && UI.with(|u| u.borrow().muted.contains(&ctl));
+            unsafe {
+                SetBkMode(hdc, 1 /* TRANSPARENT */);
+                SetTextColor(hdc, if label_muted { theme::TEXT_MUTED } else { theme::TEXT });
+            }
+            theme::white_brush() as LRESULT
         }
         WM_TIMER => {
             if wp == TIMER_ASR {
@@ -2003,9 +2647,15 @@ fn enable_window(h: HWND, on: i32) {
 ///
 /// 默认未勾选就全部灰掉：只想当输入法用的人看到的只是一行复选框，
 /// 不会以为「必须先填接口才能打字」。
-fn apply_ai_enabled(enable: HWND, provider: HWND, endpoint: HWND, model: HWND, key: HWND) {
+fn apply_ai_enabled(
+    enable: HWND,
+    providers: [HWND; 2],
+    endpoint: HWND,
+    model: HWND,
+    key: HWND,
+) {
     let on = checked(enable);
-    for h in [provider, endpoint, model, key] {
+    for h in [providers[0], providers[1], endpoint, model, key] {
         unsafe { enable_window(h, if on { 1 } else { 0 }) };
     }
 }
@@ -2044,8 +2694,8 @@ fn main() {
                 std::ptr::null_mut(),
                 windows_sys::Win32::UI::WindowsAndMessaging::IDC_ARROW,
             ),
-            hbrBackground: (windows_sys::Win32::Graphics::Gdi::COLOR_WINDOW + 1)
-                as *mut core::ffi::c_void,
+            // 底色统一白；侧栏和卡片由 WM_PAINT 画（见 paint()）
+            hbrBackground: theme::white_brush(),
             lpszMenuName: std::ptr::null(),
             lpszClassName: cls.as_ptr(),
         };
@@ -2053,7 +2703,10 @@ fn main() {
             return;
         }
         // 客户区固定 CLIENT_W × CLIENT_H，外框按标题栏/边框的实际尺寸反推
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        // WS_CLIPCHILDREN 必须加：父窗口在 WM_PAINT 里铺满整块白底，没有这个标志
+        // 会把子控件的绘制盖掉（开了视觉样式之后子控件是延迟绘制的，表现就是
+        // "所有文字和按钮都消失"）。踩过一次，记在这里。
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let mut rc = RECT {
             left: 0,
             top: 0,

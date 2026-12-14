@@ -961,3 +961,37 @@ M2 之后是 M3（AI 实体）。
 删不掉也改不了资产）。它会让下载 2.2.33 的人语音功能加载失败 —— 下一步要么拿到 token
 把它删/改，要么在 Release 说明里标一句「请用 2.2.34」。
 
+## 十五、2.2.35：设置窗视觉重做（2026-12-14）
+
+**起因**：用户发了张截图，一句话「这个设置页面有点简陋，不美观」。原来的窗口是顶部一排
+BS_PUSHLIKE 页签 + 绝对坐标，系统宋体 9pt，STATIC 还带着按钮灰的底。
+
+**做了什么**
+
+| 零件 | 位置 |
+|:---|:---|
+| 设计令牌：色板 / 字阶 / GDI 绘制原语 / 对比度单测 | `settings/src/theme.rs`（新文件） |
+| 左侧栏 + 卡片 + 排版游标 `Form` | `settings/src/main.rs` 的「界面」段 |
+| 自绘按钮（含悬停子类化）、父窗口画输入框描边、焦点态 2px | 同上 `draw_owner_button` / `paint` |
+| 视觉样式清单 | `installer/inklink-settings.exe.manifest`（新文件） |
+| AI 供应商：下拉框 → 两个单选 | `ID_AI_PROVIDER_OLLAMA/OPENAI`，`read_form`/`fill_form`/`apply_ai_enabled` 同步改 |
+
+**三个坑（都会表现成"控件凭空消失"）**
+
+1. **没有 `WS_CLIPCHILDREN`**：父窗口铺白底会盖掉子控件。开视觉样式后子控件延迟绘制，
+   症状是整窗文字与按钮同时不见。
+2. **只 `InvalidateRect` 不 `RedrawWindow`**：各页在同一位置叠着各自控件（标题/说明/生效时机
+   矩形完全重合），系统判定"没变"就跳过重画 → 文字随机消失、切回去又出现。
+3. **输入框描边太淡**：第一版 `#D9D9E0`，白底 1.4:1，等于没画边。WCAG 1.4.11 要 3:1，
+   改成 `#8A8A93`（3.24:1），并用单测钉住。
+
+**顺手发现、但这次没动的**
+
+- `on_rec_transcribe` 里"缺模型"的提示会被 Python 兜底结果覆盖，用户看不到那句。
+- `WM_DESTROY` 没有任何清理：录音/听记/转写的子进程句柄关窗即丢，`Child` 的 drop 不杀进程。
+  只有 `VOICE_CHILD` 留活是故意的。
+- `checked()` 里的 `BM_GETCHECK as u32`、`child()` 的 8 个参数等历史 clippy 告警仍在。
+
+**验收**：八页逐页截图；`cargo test` 15 项过；真机回归 AI 供应商单选存取
+（openai → 点 Ollama → 保存 → 注册表 ollama → 点回 → 保存 → openai）。
+

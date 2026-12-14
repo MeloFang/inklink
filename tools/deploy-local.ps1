@@ -162,6 +162,12 @@ if (Test-Path $settingsExe) {
     } catch {
         Write-Host "  设置窗跳过（先关掉「inklink 设置」再跑一次 -NoBump）：$($_.Exception.Message)" -ForegroundColor Yellow
     }
+    # 应用程序清单：让设置窗用 comctl32 v6（视觉样式）。没有它复选框是 Win95 那个样子。
+    # Windows 读的是同名 + .manifest，所以文件名必须逐字是 inklink-settings.exe.manifest。
+    $manifest = Join-Path $root 'installer\inklink-settings.exe.manifest'
+    if (Test-Path $manifest) {
+        Copy-Item $manifest (Join-Path $PF 'inklink-settings.exe.manifest') -Force
+    }
 }
 
 # 浮条现在画在 DLL 里（宿主进程内，搜狗那种），不再有独立的 inklink-ui.exe。
