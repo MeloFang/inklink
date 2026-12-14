@@ -1,4 +1,4 @@
-//! 设置窗的视觉层：一套颜色、一套字号、几个 GDI 绘制原语。
+﻿//! 设置窗的视觉层：一套颜色、一套字号、几个 GDI 绘制原语。
 //!
 //! 为什么单独一个模块：`main.rs` 已经两千多行，再把调色板和绘制细节塞进去，
 //! 下次改配色就得在一堆业务代码里翻。这里只放"长什么样"，不放"干什么"。
@@ -51,10 +51,12 @@ pub const TEXT_MUTED: u32 = rgb(0x6E, 0x6E, 0x78);
 pub const BORDER: u32 = rgb(0xE7, 0xE7, 0xEC);
 /// 输入框 / 次按钮的描边 #8A8A93。
 ///
-/// 这里踩过一个坑：第一版用 #D9D9E0，白底上对比度只有 1.4:1 —— 等于没画边，
-/// 用户看不出"哪里能打字"。WCAG 1.4.11 要求可交互控件的边界 ≥ 3:1，
-/// #8A8A93 是 3.24:1，刚过线且不会像纯黑那样压人。
-pub const BORDER_INPUT: u32 = rgb(0x8A, 0x8A, 0x93);
+/// 这里踩过两个坑：
+/// 1. 第一版用 #D9D9E0，白底对比度只有 1.4:1 —— 等于没画边；
+/// 2. 改成 #8A8A93（3.24:1）后，在 **125% DPI** 屏幕上被系统按 1.25 倍拉伸，
+///    1px 边摊到两行像素、颜色稀释成 #A1A1A8，实测只剩 2.57:1 —— 又不够了。
+/// 现在用 #74747E：本身 4.1:1，缩放稀释后仍有 3.3:1。WCAG 1.4.11 要的是 3:1。
+pub const BORDER_INPUT: u32 = rgb(0x74, 0x74, 0x7E);
 /// 品牌深蓝 #062657（白字 14.6:1）——主按钮填充、选中项强调条
 pub const ACCENT: u32 = rgb(0x06, 0x26, 0x57);
 /// 主按钮悬停
@@ -204,6 +206,33 @@ pub unsafe fn round_fill(hdc: HDC, r: &RECT, radius: i32, color: u32) {
     SelectObject(hdc, old_br);
     SelectObject(hdc, old_pen);
     DeleteObject(br as HGDIOBJ);
+}
+
+/// 直角描边，四条边都用 `FillRect` 画。
+///
+/// 为什么不用 `RoundRect` 描边：GDI 的 1px 圆角描边没有抗锯齿，实测**只覆盖约 80%
+/// 的像素**（边变浅、右下圆角像缺口）—— 输入框描边原本算出来 3.24:1，实渲染只有
+/// 2.57:1，等于没过 WCAG 1.4.11。四条实心边没有这个问题，颜色是多少就是多少。
+pub unsafe fn rect_frame(hdc: HDC, r: &RECT, width: i32, color: u32) {
+    let w = width.max(1);
+    let top = RECT { bottom: r.top + w, ..*r };
+    let bottom = RECT { top: r.bottom - w, ..*r };
+    let left = RECT {
+        right: r.left + w,
+        top: r.top + w,
+        bottom: r.bottom - w,
+        ..*r
+    };
+    let right = RECT {
+        left: r.right - w,
+        top: r.top + w,
+        bottom: r.bottom - w,
+        ..*r
+    };
+    fill(hdc, &top, color);
+    fill(hdc, &bottom, color);
+    fill(hdc, &left, color);
+    fill(hdc, &right, color);
 }
 
 /// 圆角 1px 描边（空心）。
@@ -384,10 +413,13 @@ mod tests {
 
     /// 输入框、次按钮的描边是"控件边界"，WCAG 1.4.11 要求 ≥ 3:1。
     /// 这条断言就是防止有人为了"看起来更淡"把边调回去。
+    /// 控件边界。为什么不只要求 3:1：本机是 125% DPI，DPI 非感知的窗口会被系统
+    /// 按 1.25 倍拉伸，1px 线摊到两行、颜色约稀释 20%，3.24:1 会掉到 2.57:1。
+    /// 所以按 4:1 要求原始色，缩放后仍守住 3:1。
     #[test]
-    fn 控件边界过_3比1() {
+    fn 控件边界缩放后仍过_3比1() {
         let r = contrast(BORDER_INPUT, CONTENT_BG);
-        assert!(r >= 3.0, "输入框描边只有 {r:.2}:1，低于 3:1");
+        assert!(r >= 4.0, "输入框描边只有 {r:.2}:1，125% 缩放下会低于 3:1");
     }
 
     #[test]
