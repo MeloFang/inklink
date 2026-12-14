@@ -1003,3 +1003,9 @@ BS_PUSHLIKE 页签 + 绝对坐标，系统宋体 9pt，STATIC 还带着按钮灰
 **已知未做**：exe 仍未声明 DPI 感知，125%/150% 屏上整窗是被系统拉伸的（字略糊、1px 线被稀释）。
 根治要给清单加 `dpiAware` 并把所有布局数字过一遍 `theme::dpi()` —— 那是独立一轮的活，
 现在先靠"把颜色留足余量"兜住可读性。
+
+**截图验证的坑（值得记）**：用 `PrintWindow` 抓这个窗口时，切页之后必须带
+`RedrawWindow(RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW)` 再抓，否则拿到的是
+**切换前的父窗口表面** —— 表现成"卡片边框消失"这种假 bug，为此白查了一轮。
+端到端排查的办法：先只在 `WM_PAINT` 里打日志，确认 `paint page=6` 真的跑过、`cards` 里也有
+那一页的矩形；日志证明绘制正常，就说明问题在抓图链路。

@@ -647,6 +647,7 @@ unsafe fn show_page(ui: &Ui, page: usize) {
 // 为什么输入框不带 WS_BORDER：系统给的是一圈深色 3D 边，和卡片完全不搭。
 // 改成"控件无边框 + 父窗口在 WM_PAINT 里画 1px 圆角矩形"，焦点态换个颜色就行。
 
+
 thread_local! {
     /// 鼠标悬停中的控件。自绘按钮靠它决定要不要垫一层浅灰。
     static HOVERED: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
@@ -842,27 +843,6 @@ unsafe fn paint(hwnd: HWND) {
 
 /// 画一个自绘按钮。
 unsafe fn draw_owner_button(di: &DRAWITEMSTRUCT) {
-    if std::env::var_os("INKLINK_UI_DEBUG").is_some() {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(std::env::temp_dir().join("inklink-ui.log"))
-        {
-            let _ = writeln!(
-                f,
-                "drawitem id={} item={:?} rect=({},{},{},{}) state={:X} text={}",
-                di.CtlID,
-                di.hwndItem,
-                di.rcItem.left,
-                di.rcItem.top,
-                di.rcItem.right,
-                di.rcItem.bottom,
-                di.itemState,
-                text_of(di.hwndItem)
-            );
-        }
-    }
     let hdc = di.hDC;
     let r = di.rcItem;
     let id = di.CtlID as usize;
