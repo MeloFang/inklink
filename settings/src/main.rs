@@ -1,4 +1,4 @@
-﻿//! inklink 设置 —— 八页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 会议 / 语音 / 关于），
+//! inklink 设置 —— 八页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 会议 / 语音 / 关于），
 //! 只改 `HKCU\Software\inklink\Config` 里那几个值。
 //!
 //! 界面结构（2026-12-14 重做）：左侧 212px 导航栏 + 右侧白色内容区 + 卡片分组 +
@@ -27,7 +27,7 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, MapWindowPoints, RedrawWindow, SetBkMode, SetTextColor, UpdateWindow,
+    BeginPaint, EndPaint, GetDC, InvalidateRect, MapWindowPoints, RedrawWindow, ReleaseDC, SetBkMode, SetTextColor, UpdateWindow,
     DT_CENTER, DT_LEFT, HDC, PAINTSTRUCT,
 };
 use windows_sys::Win32::UI::Controls::{
@@ -162,6 +162,24 @@ const H_BTN: i32 = theme::H_BTN;
 /// 页面内容起始 y（标题 26 / 说明 58 之后）
 const BODY_Y: i32 = 96;
 
+// ── 品牌元素的位置（2026-12-16 设置窗视觉再设计）─────────────────
+/// 侧栏左列：品牌图标、导航墨点、版本号都从这条线起
+const BRAND_X: i32 = 22;
+/// 侧栏品牌图标边长：必须是 inklink.ico 里有的一档（16/20/24/32/40/48/64/128/256）
+const BRAND_ICON: i32 = 40;
+/// 关于页图标边长（同上，取 64 档）
+const ABOUT_ICON: i32 = 64;
+/// 页标题 STATIC 的 y
+const TITLE_Y: i32 = 26;
+/// 标题"字头点"相对标题字右上角的偏移与半径
+const TITLE_DOT_DX: f32 = 6.0;
+const TITLE_DOT_DY: f32 = 7.0;
+const TITLE_DOT_R: f32 = 3.5;
+/// 导航选中项的墨点：圆心离胶囊左边缘的距离与半径；导航文字的左内边距
+const NAV_DOT_DX: f32 = 11.0;
+const NAV_DOT_R: f32 = 3.0;
+const NAV_TEXT_PAD: i32 = 22;
+
 /// 当前停在第八页的哪一页。自绘导航项要它才知道谁该高亮。
 static CURRENT_PAGE: AtomicUsize = AtomicUsize::new(0);
 
@@ -221,6 +239,8 @@ struct Ui {
     /// 标签的专用文字色（控件 -> COLORREF）。`WM_CTLCOLORSTATIC` 靠它决定颜色：
     /// 小标题用 TEXT_SECONDARY、说明用 TEXT_MUTED，其余走默认 TEXT。
     labels: Vec<(HWND, u32)>,
+    /// 关于页产品图标的位置（父窗口在 `paint` 里画；`None` = 还没建好）
+    about_badge: Option<RECT>,
 }
 /// 词库页的生效时机：导入成功后设置窗会自己重启引擎（见 `import_and_reload`）。
 const CORPUS_WHEN: &str =
@@ -783,23 +803,26 @@ unsafe fn paint(hwnd: HWND) {
     };
     theme::fill(hdc, &body, theme::CONTENT_BG);
 
-    // 品牌区
+    // 品牌区：产品图标（和浮条第一格同一份 inklink.ico）+ 名字。
+    // 图标左边缘对齐导航项的墨点（x = 22），整列左边是一条线。
+    theme::draw_brand_icon(hdc, BRAND_X, 22, BRAND_ICON);
+    let name_x = BRAND_X + BRAND_ICON + 12;
     let brand = RECT {
-        left: 30,
+        left: name_x,
         top: 22,
-        right: theme::SIDEBAR_W - 16,
-        bottom: 46,
+        right: theme::SIDEBAR_W - 12,
+        bottom: 42,
     };
     theme::text(hdc, &brand, "inklink", theme::Font::Brand, theme::TEXT, DT_LEFT);
     let tag = RECT {
-        left: 30,
-        top: 48,
-        right: theme::SIDEBAR_W - 16,
-        bottom: 68,
+        left: name_x,
+        top: 42,
+        right: theme::SIDEBAR_W - 12,
+        bottom: 62,
     };
     theme::text(hdc, &tag, "输入法设置", theme::Font::Small, theme::TEXT_MUTED, DT_LEFT);
     let ver = RECT {
-        left: 30,
+        left: BRAND_X,
         top: cr.bottom - 44,
         right: theme::SIDEBAR_W - 16,
         bottom: cr.bottom - 22,
@@ -818,6 +841,28 @@ unsafe fn paint(hwnd: HWND) {
 
     // 当前页的卡片与输入框
     let page = CURRENT_PAGE.load(Ordering::Relaxed);
+
+    // 页标题的"字头点"：图标里 `i` 上那滴墨，点在标题右上方。
+    // 标题 STATIC 的宽度在 `Form::title` 里收窄到正好包住字，这里量同一个字体、
+    // 同一段字，点就落在字外，不会被子控件盖掉（窗口带 WS_CLIPCHILDREN）。
+    if let Some(t) = PAGE_TITLES.get(page) {
+        let w = theme::text_w(hdc, t, theme::Font::Title);
+        theme::ink_dot(
+            hdc,
+            (CONTENT_X + w) as f32 + TITLE_DOT_DX,
+            TITLE_Y as f32 + TITLE_DOT_DY,
+            TITLE_DOT_R,
+            theme::ACCENT,
+            theme::CONTENT_BG,
+        );
+    }
+    // 关于页：卡片左上角放 64px 的产品图标
+    if page == PAGE_ABOUT {
+        if let Some(r) = UI.with(|u| u.borrow().about_badge) {
+            theme::draw_brand_icon(hdc, r.left, r.top, r.right - r.left);
+        }
+    }
+
     let cards: Vec<(usize, RECT)> = UI.with(|u| u.borrow().cards.clone());
     let frames: Vec<(usize, RECT)> = UI.with(|u| u.borrow().frames.clone());
     for (p, r) in cards {
@@ -867,20 +912,22 @@ unsafe fn draw_owner_button(di: &DRAWITEMSTRUCT) {
             if selected {
                 theme::round_fill(hdc, &pill, theme::RADIUS_CTL, theme::CONTENT_BG);
                 theme::round_frame(hdc, &pill, theme::RADIUS_CTL, theme::BORDER);
-                // 左侧 3px 强调条：位置对齐文字中线，长度 18px
-                let mid = (pill.top + pill.bottom) / 2;
-                let bar = RECT {
-                    left: pill.left + 1,
-                    top: mid - 9,
-                    right: pill.left + 4,
-                    bottom: mid + 9,
-                };
-                theme::round_fill(hdc, &bar, 2, theme::ACCENT);
+                // 选中记号是一滴墨（产品图标里 `i` 上那一点），不是 Win11 的竖条。
+                // 圆心落在文字中线上；胶囊底是白的，墨点就按白底混边。
+                let mid = (pill.top + pill.bottom) as f32 / 2.0;
+                theme::ink_dot(
+                    hdc,
+                    pill.left as f32 + NAV_DOT_DX,
+                    mid,
+                    NAV_DOT_R,
+                    theme::ACCENT,
+                    theme::CONTENT_BG,
+                );
             } else if is_hovered(di.hwndItem) {
                 theme::round_fill(hdc, &pill, theme::RADIUS_CTL, theme::HOVER_BG);
             }
             let tr = RECT {
-                left: pill.left + 16,
+                left: pill.left + NAV_TEXT_PAD,
                 right: pill.right - 10,
                 ..pill
             };
@@ -1022,11 +1069,16 @@ impl<'a> Form<'a> {
     }
 
     unsafe fn title(&self, t: &str) {
+        // 宽度收窄到正好包住字：`paint` 要在字的右上方点一滴墨，
+        // STATIC 若占满整行，那一点会被子控件裁掉（WS_CLIPCHILDREN）。
+        let hdc = GetDC(self.hwnd);
+        let w = theme::text_w(hdc, t, theme::Font::Title) + 2;
+        ReleaseDC(self.hwnd, hdc);
         self.put(
             "STATIC",
             t,
             0,
-            (CONTENT_X, 26, CONTENT_W, 30),
+            (CONTENT_X, TITLE_Y, w.min(CONTENT_W), 30),
             0,
             theme::Font::Title,
         );
@@ -1557,17 +1609,33 @@ unsafe fn build_ui(hwnd: HWND) {
         f.desc("Windows 上的开源中文输入法。");
         f.begin();
         let mut cy = f.y;
+        // 左边 64px 产品图标（父窗口画），右边两行：名字版本 + 许可证，整块与图标垂直居中
+        let badge = RECT {
+            left: f.ix(),
+            top: cy,
+            right: f.ix() + ABOUT_ICON,
+            bottom: cy + ABOUT_ICON,
+        };
+        let tx = f.ix() + ABOUT_ICON + 16;
+        let tw = f.iw() - ABOUT_ICON - 16;
         f.put(
             "STATIC",
             &format!("inklink {}", env!("CARGO_PKG_VERSION")),
             0,
-            (f.ix(), cy, f.iw(), 22),
+            (tx, cy + 10, tw, 22),
             0,
             theme::Font::Section,
         );
-        cy += 26;
-        f.help("许可证：GPL-3.0（基础词库衍生自 rime-ice，同为 GPL-3.0）", cy, 18);
-        cy += 26;
+        let lic = f.put(
+            "STATIC",
+            "许可证：GPL-3.0（基础词库衍生自 rime-ice，同为 GPL-3.0）",
+            0,
+            (tx, cy + 36, tw, 18),
+            0,
+            theme::Font::Small,
+        );
+        f.label(lic, theme::TEXT_MUTED);
+        cy += ABOUT_ICON + 18;
         f.caption("出问题时运行诊断工具，它会生成一份报告", f.ix(), cy, 420);
         cy += 20;
         f.readonly(DIAGNOSE_PATH, f.ix(), cy, f.iw());
@@ -1578,6 +1646,7 @@ unsafe fn build_ui(hwnd: HWND) {
         cy += 26;
         f.y = cy;
         f.end();
+        UI.with(|u| u.borrow_mut().about_badge = Some(badge));
     }
 
     // ── 底部：状态行 + 三个按钮 ────────────────────────────
@@ -2764,6 +2833,19 @@ fn main() {
         );
         if hwnd.is_null() {
             return;
+        }
+        // 标题栏 / 任务栏 / Alt+Tab 的图标：原来 hIcon 是空的，显示的是系统默认窗口图标。
+        // 按系统要的两档尺寸各取一帧（DPI 非感知下是 16 / 32），不让系统拿一帧去缩放。
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON,
+            };
+            for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+                let h = theme::brand_icon(GetSystemMetrics(metric));
+                if !h.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, which as usize, h as LPARAM);
+                }
+            }
         }
         ShowWindow(hwnd, SW_SHOW);
         let mut msg: MSG = std::mem::zeroed();

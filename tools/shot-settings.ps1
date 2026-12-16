@@ -43,12 +43,17 @@ if ($pages.Count -eq 0) { throw "没有这个页：$Tab（有效 2001–2008）"
 if (-not (Test-Path $Exe)) { throw "找不到 $Exe —— 先跑 tools\deploy-local.ps1" }
 
 function Get-MainWindow([System.Diagnostics.Process]$proc) {
+    # 按窗口类名 inklink-settings 找，不用 MainWindowHandle：exe 是控制台子系统
+    # （为了 --import 命令行模式），从命令行拉起时会多一个控制台窗口，
+    # MainWindowHandle 有时拿到的是它，截出来是一张黑图（2026-12-16 踩过）。
     for ($i = 0; $i -lt 25; $i++) {
-        $proc.Refresh()
-        if ($proc.MainWindowHandle -ne 0) {
+        $hw = [IntPtr]::Zero
+        while ($true) {
+            $hw = [W]::FindWindowExW([IntPtr]::Zero, $hw, 'inklink-settings', $null)
+            if ($hw -eq [IntPtr]::Zero) { break }
             $owner = 0
-            [W]::GetWindowThreadProcessId($proc.MainWindowHandle, [ref]$owner) | Out-Null
-            if ($owner -eq $proc.Id) { return $proc.MainWindowHandle }
+            [W]::GetWindowThreadProcessId($hw, [ref]$owner) | Out-Null
+            if ($owner -eq $proc.Id) { return $hw }
         }
         Start-Sleep -Milliseconds 200
     }

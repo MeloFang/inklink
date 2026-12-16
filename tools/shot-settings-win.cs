@@ -25,6 +25,9 @@ public class W
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+
     public struct RECT
     {
         public int Left;

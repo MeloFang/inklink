@@ -1,4 +1,4 @@
-﻿//! 设置窗的视觉层：一套颜色、一套字号、几个 GDI 绘制原语。
+//! 设置窗的视觉层：一套颜色、一套字号、几个 GDI 绘制原语。
 //!
 //! 为什么单独一个模块：`main.rs` 已经两千多行，再把调色板和绘制细节塞进去，
 //! 下次改配色就得在一堆业务代码里翻。这里只放"长什么样"，不放"干什么"。
@@ -20,14 +20,18 @@
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::RECT;
+use std::sync::Mutex;
+
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetDC,
     GetDeviceCaps, GetStockObject, GetTextExtentPoint32W, ReleaseDC, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-    FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH, LOGPIXELSY, NULL_PEN,
-    PS_SOLID, TRANSPARENT,
+    SetBkMode, SetPixelV, SetTextColor, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE,
+    DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH, LOGPIXELSY,
+    NULL_PEN, PS_SOLID, TRANSPARENT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DrawIconEx, GetClientRect, LoadImageW, DI_NORMAL, HICON, IMAGE_ICON, LR_LOADFROMFILE,
+};
 
 /// COLORREF 是 `0x00BBGGRR`，不是 RGB 顺序。写错颜色会变成青/黄这类离谱色调。
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -296,6 +300,115 @@ pub unsafe fn text_w(hdc: HDC, s: &str, f: Font) -> i32 {
     GetTextExtentPoint32W(hdc, w.as_ptr(), w.len() as i32, &mut sz);
     SelectObject(hdc, old);
     sz.cx
+}
+
+// ── 品牌元素 ────────────────────────────────────────────────────
+//
+// 2026-12-16：设置窗原来只有「inklink」四个字能看出是谁家的。这一轮加两样东西：
+// 1. **产品图标** `inklink.ico`（手写 `i` + 墨点，和浮条第一格是同一份）；
+// 2. **墨点**：图标里 `i` 上那一滴，抽出来当记号用 —— 导航选中项、页标题的"字头点"。
+// 墨点是规则圆形，自己做抗锯齿，不碰 logo 位图（logo 规范不许重绘/改形，这里没动它）。
+
+/// 线性混色：`t = 0` 得 `a`，`t = 1` 得 `b`。COLORREF 进、COLORREF 出。
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| {
+        let x = ((a >> shift) & 0xFF) as f32;
+        let y = ((b >> shift) & 0xFF) as f32;
+        ((x + (y - x) * t).round() as u32) & 0xFF
+    };
+    ch(0) | (ch(8) << 8) | (ch(16) << 16)
+}
+
+/// 一滴墨：抗锯齿实心圆，圆心 `(cx, cy)`、半径 `r`（单位 px，可带小数）。
+///
+/// 为什么不用 GDI 的 `Ellipse`：它没有抗锯齿，6px 的圆画出来是个带台阶的方块。
+/// 这里每个像素 4×4 超采样算覆盖率，再和**已知底色** `bg` 混色后逐点写。
+/// 只适合小圆（墨点直径 ≤ 12px，几十个像素）；大面积别用，`SetPixelV` 慢。
+pub unsafe fn ink_dot(hdc: HDC, cx: f32, cy: f32, r: f32, color: u32, bg: u32) {
+    const N: i32 = 4;
+    let x0 = (cx - r).floor() as i32;
+    let x1 = (cx + r).ceil() as i32;
+    let y0 = (cy - r).floor() as i32;
+    let y1 = (cy + r).ceil() as i32;
+    let rr = r * r;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let mut hit = 0;
+            for sy in 0..N {
+                for sx in 0..N {
+                    let px = x as f32 + (sx as f32 + 0.5) / N as f32 - cx;
+                    let py = y as f32 + (sy as f32 + 0.5) / N as f32 - cy;
+                    if px * px + py * py <= rr {
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                SetPixelV(hdc, x, y, mix(bg, color, hit as f32 / (N * N) as f32));
+            }
+        }
+    }
+}
+
+/// `inklink.ico` 在哪。
+///
+/// 安装后它和 `inklink-settings.exe` 同在 `C:\Program Files\inklink\`（安装器 / 部署脚本
+/// 本来就会拷，浮条和语言栏也用它）。开发时直接跑 `settings\target\release\` 下的 exe，
+/// 同目录没有，就往上找仓库里的 `installer\inklink.ico`。
+fn icon_path() -> Option<Vec<u16>> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let mut cands = vec![dir.join("inklink.ico")];
+    cands.extend(
+        dir.ancestors()
+            .skip(1)
+            .take(4)
+            .map(|d| d.join("installer").join("inklink.ico")),
+    );
+    let p = cands.into_iter().find(|p| p.is_file())?;
+    Some(
+        p.as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect(),
+    )
+}
+
+/// 按边长取产品图标的一帧（结果缓存）。找不到文件就返回空句柄，调用方跳过不画。
+///
+/// **必须按要画的尺寸要帧**（浮条踩过：传 `0, 0` 拿到的是第一帧 16px，再拉大就糊）。
+/// ICO 里有 16/20/24/32/40/48/64/128/256 九档，都是各自原生渲染的。
+pub fn brand_icon(side: i32) -> HICON {
+    static CACHE: Mutex<Vec<(i32, isize)>> = Mutex::new(Vec::new());
+    let mut c = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, h)) = c.iter().find(|(s, _)| *s == side) {
+        return *h as HICON;
+    }
+    let h = match icon_path() {
+        Some(path) => unsafe {
+            LoadImageW(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                IMAGE_ICON,
+                side,
+                side,
+                LR_LOADFROMFILE,
+            ) as isize
+        },
+        None => 0,
+    };
+    c.push((side, h));
+    h as HICON
+}
+
+/// 把产品图标 1:1 贴在 `(x, y)`。`side` 必须是 ICO 里有的一档，否则系统会缩放、变糊。
+pub unsafe fn draw_brand_icon(hdc: HDC, x: i32, y: i32, side: i32) {
+    let h = brand_icon(side);
+    if !h.is_null() {
+        DrawIconEx(hdc, x, y, h, side, side, 0, std::ptr::null_mut(), DI_NORMAL);
+    }
 }
 
 /// 一个全窗口可复用的白刷子（子控件背景、`WM_CTLCOLORSTATIC` 返回值）。
