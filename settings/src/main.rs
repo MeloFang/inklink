@@ -221,9 +221,9 @@ fn nav_y(i: usize) -> i32 {
         return CLIENT_H - 44 - 12 - NAV_H;
     }
     let mut y = NAV_Y;
-    for k in 0..i {
+    for &g in NAV_GROUPS.iter().take(i) {
         y += NAV_STEP;
-        if NAV_GROUPS[k] != NAV_GROUPS[i] {
+        if g != NAV_GROUPS[i] {
             y += NAV_GROUP_GAP;
         }
     }
@@ -659,6 +659,7 @@ fn wide_static(s: &str) -> &'static [u16] {
     Box::leak(wide(s).into_boxed_slice())
 }
 
+#[allow(clippy::too_many_arguments)] // Win32 建控件天然要一串坐标参数，拆结构体只会让调用点更长
 unsafe fn child(
     class: &str,
     text: &str,
@@ -1243,6 +1244,7 @@ struct Form<'a> {
 }
 
 impl<'a> Form<'a> {
+    #[allow(clippy::too_many_arguments)] // 七张表都是同一个 Ui 的字段，逐个传比再包一层结构体直白
     fn new(
         hwnd: HWND,
         pages: &'a RefCell<[Vec<HWND>; PAGE_COUNT]>,
@@ -2971,7 +2973,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_COMMAND => {
-            let id = (wp & 0xFFFF) as usize;
+            let id = wp & 0xFFFF;
             let note = ((wp >> 16) & 0xFFFF) as u32;
             // BN_CLICKED(0)：自绘复选框 / 单选先在这里翻状态，后面的 id 分发才拿得到新值
             if note == 0 {
@@ -3173,7 +3175,7 @@ fn apply_ai_enabled(
 ) {
     let on = checked(enable);
     for h in [providers[0], providers[1], endpoint, model, key] {
-        unsafe { enable_window(h, if on { 1 } else { 0 }) };
+        enable_window(h, if on { 1 } else { 0 });
     }
 }
 

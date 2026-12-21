@@ -202,7 +202,7 @@ pub fn rebuild(notes: &Path, out_path: &Path, exe_dir: &Path) -> Result<Report, 
             }
         }
     }
-    terms.retain(|t, w| containing.get(t.as_str()).map_or(true, |cw| *cw < *w));
+    terms.retain(|t, w| containing.get(t.as_str()).is_none_or(|cw| *cw < *w));
 
     // 按权重排序，截断
     let mut rows: Vec<(String, u32)> = terms.into_iter().collect();
@@ -267,7 +267,6 @@ pub fn rebuild(notes: &Path, out_path: &Path, exe_dir: &Path) -> Result<Report, 
 
 /// 实体抽取结果。
 pub struct EntityReport {
-    pub files: usize,
     pub entries: usize,
     /// `A -> B` 关系条数（写进 entities-next.tsv）
     pub next_edges: usize,
@@ -376,7 +375,7 @@ fn scan_entities(text: &str, out: &mut HashMap<String, (u32, String)>) {
             .next()
             .unwrap_or(val)
             .trim();
-        if ENTITY_KEYS.iter().any(|k| key == *k) {
+        if ENTITY_KEYS.contains(&key) {
             push_entity(out, val, 500, "键值");
         }
     }
@@ -398,7 +397,7 @@ pub fn extract_entities(
 
     let mut ents: HashMap<String, (u32, String)> = HashMap::new();
     let mut edges: HashMap<String, Vec<(String, u32)>> = HashMap::new();
-    let files = walk_notes(notes, |path, text| {
+    walk_notes(notes, |path, text| {
         if path
             .file_name()
             .map(|n| n.to_string_lossy().contains("实体"))
@@ -480,7 +479,6 @@ pub fn extract_entities(
         let _ = writeln!(f2, "{l}");
     }
     Ok(EntityReport {
-        files,
         entries: lines.len(),
         next_edges: next_lines.len(),
     })
