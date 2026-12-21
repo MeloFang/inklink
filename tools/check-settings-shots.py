@@ -1,4 +1,4 @@
-"""设置窗截图的像素检查（第七轮「浅灰侧栏 + 纯白内容 + 一处橙」的验收工具）。
+"""设置窗截图的像素检查（第七轮「浅灰侧栏 + 纯白内容 + 一处蓝」的验收工具）。
 
 用法：
   python tools\\check-settings-shots.py docs\\design\\proposed
@@ -11,7 +11,7 @@
   R2 图标      侧栏左上图标区有品牌蓝 #062657 底板（≥300 像素），说明 logo 没漏画
   R3 白底      内容区纯白占比 ≥25%（没有整块铺灰、没有层色岛）
   R4 灰块      内容区里有像样的 #F3F5F8 块（设置行块；AI/会议页是面板），至少一个
-  R5 橙        全图有橙（#F26B1D / #C2410C，容差 14）≥8 像素：开关、单选选中、焦点环或标题短横
+ R5 蓝        全图有蓝（#1F5FD0 / #174AA6，容差 14）≥8 像素：开关、单选选中、焦点环或标题短横
   R6 无冷蓝    #03163A / #8FD3FF / #EAF2FB 一个都不许有（冷蓝旧方案的残留）
 
 只依赖 Pillow（tools\\draw-logo.py 已经在用）。
@@ -30,8 +30,8 @@ from PIL import Image
 SIDE = (0xF3, 0xF5, 0xF8)   # 侧栏 / 标题栏 / 设置行块
 PAPER = (0xFF, 0xFF, 0xFF)  # 内容区
 BRAND = (0x06, 0x26, 0x57)  # 图标底板、选中导航文字
-ORANGE = (0xF2, 0x6B, 0x1D)  # 唯一彩色
-ORANGE_TEXT = (0xC2, 0x41, 0x0C)
+BLUE = (0x1F, 0x5F, 0xD0)  # 唯一彩色
+BLUE_DEEP = (0x17, 0x4A, 0xA6)
 COLD = [(0x03, 0x16, 0x3A), (0x8F, 0xD3, 0xFF), (0xEA, 0xF2, 0xFB)]
 
 # 与 settings/src/main.rs 的几何一致（客户区坐标，100% 缩放）
@@ -127,15 +127,15 @@ def check(path: Path) -> list[str]:
     if not blocks:
         errs.append("R4 内容区里没有像样的灰块（行块/面板底色丢了？）")
 
-    # R5 橙
-    orange = 0
+    # R5 蓝
+    blue = 0
     for y in range(0, h):
         for x in range(0, w):
             p = px[x, y]
-            if near(p, ORANGE) or near(p, ORANGE_TEXT):
-                orange += 1
-    if orange < 8 * scale * scale:
-        errs.append(f"R5 橙色像素只有 {orange} 个（开关/单选/焦点全丢了？）")
+            if near(p, BLUE) or near(p, BLUE_DEEP):
+                blue += 1
+    if blue < 8 * scale * scale:
+        errs.append(f"R5 蓝色像素只有 {blue} 个（开关/单选/焦点全丢了？）")
 
     # R6 冷蓝残留
     for c in COLD:

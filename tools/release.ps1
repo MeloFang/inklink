@@ -188,24 +188,8 @@ if ($warmExit -ne 0 -or -not (Test-Path $warmExe)) {
 }
 Copy-Item $warmExe (Join-Path $files 'inklink-warm.exe') -Force
 
-# 会议页（M5.5）的三件套：设置在 exe 同目录找它们
-$meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
-if (-not (Test-Path $meetingExe)) {
-    # 同一个引导 bug：CI 上从来没构建过它，于是包里一直没有「解析并入会」那个 exe
-    $mLog = Join-Path $env:TEMP 'inklink-meeting-cargo.log'
-    $prevEap3 = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & cargo build --release --manifest-path (Join-Path $root 'meeting\Cargo.toml') *> $mLog
-    $mExit = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap3
-    if ($mExit -ne 0 -or -not (Test-Path $meetingExe)) {
-        if (Test-Path $mLog) { Get-Content $mLog -Tail 15 | ForEach-Object { Write-Host "    $_" } }
-        throw "inklink-meeting.exe 没构建出来（cargo exit $mExit；日志 $mLog）"
-    }
-}
-Copy-Item $meetingExe (Join-Path $files 'inklink-meeting.exe') -Force
-foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1',
-               'meeting-schedule.ps1', 'meeting-remind.ps1') {
+# 录音/转写脚本（语音页）：设置在 exe 同目录找它们
+foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py') {
     $src = Join-Path $root "tools\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $files $f) -Force }
 }
@@ -282,8 +266,7 @@ $must = @(
     'inklink_tsf.dll', 'inklink_tsf32.dll', 'rime-server.exe', 'rime.dll',
     'inklink-settings.exe', 'inklink-settings.ico', 'inklink-warm.exe',
     'inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll',
-    'inklink-meeting.exe', 'record-voice.ps1', 'meeting-record.ps1',
-    'meeting-schedule.ps1', 'meeting-remind.ps1'
+    'record-voice.ps1', 'asr-sensevoice.py'
 )
 $missing = @($must | Where-Object { -not (Test-Path (Join-Path $files $_)) })
 if ($missing.Count -gt 0) {

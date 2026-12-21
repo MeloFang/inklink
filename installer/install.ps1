@@ -96,8 +96,7 @@ if (Test-Path "$SRC\fonts") {
 # 语音（M5.2）：设置窗和浮条按 exe 同目录找这几件。原来漏装等于"语音功能不存在"
 # —— 装在包里有 exe、用户那边没有（2026-12-13 查模型下载器时才发现）。
 foreach ($f in @('inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll',
-                 'inklink-meeting.exe', 'record-voice.ps1', 'asr-sensevoice.py',
-                 'meeting-record.ps1', 'meeting-schedule.ps1', 'meeting-remind.ps1')) {
+                 'record-voice.ps1', 'asr-sensevoice.py')) {
     if (Test-Path "$SRC\$f") { Install-File "$SRC\$f" "$PF\$f" | Out-Null }
 }
 # VAD（632 KB，随包走）：有它引擎按 VAD 切段，没有就退化成定长切段

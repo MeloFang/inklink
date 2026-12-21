@@ -1,5 +1,42 @@
 # 续接文档：inklink
 
+## 最新：撤掉会议功能 + 控件全面转蓝（2026-12-21 下午）
+
+用户看完第七轮截图后给了三条结论：「把会议功能删掉」、「这些按钮的底色还是橙色，没有改成蓝色」、
+「（开关）颜色填充超过按钮的区域了」。随后三个选项各拍一次：**蓝 `#1F5FD0`**、**橙色全部转蓝**、
+**连 meeting crate 一起删**。
+
+**界面变化**
+
+- 侧栏从八项变七项：输入 / 外观 / 学习 / 词库 / AI / 语音 / 关于。`PAGE_MEETING` 与整个会议页删除。
+- 会议页里**和录音有关的三件套没有丢**，搬到「语音」页底部：录音目录、开始录音、转写录音
+  （录音是语音栈的一部分，跟会议邀请无关）。`RecordDir` 配置保留；`MeetingDir` 删掉，
+  `voice/src/archive.rs` 里对它做的那级回退保留（读不到就落 `NotesDir`，向后兼容）。
+- 颜色：`theme::BLUE = #1F5FD0`、`theme::BLUE_DEEP = #174AA6`。`RULE`（标题短横）、`CHECK_ON`
+  （开关/单选）、`ACCENT`（主按钮 + 输入框得焦边）全部指向蓝；`ORANGE`/`ORANGE_DEEP` 已删除。
+- 主按钮白字对蓝只有 **5.82:1**，到不了原先主按钮要求的 AAA 7:1 → 该组阈值改成 4.5（AA）。
+  这是**有意的让步**：用户点名要这枚明快蓝，配色以品牌为准，不许为凑 7:1 把蓝调暗。
+
+**代码/脚本变化**
+
+- `settings/src/main.rs`：删 `PAGE_MEETING`、六个 `ID_MEETING_*`、`Ui::{meeting_dir,meeting_invite,
+  meeting_join_rec}`、`Config::meeting_dir`、四个 `on_meeting_*`、`poll_meeting_stage`、
+  `text_of_long`、`Form::edit_multi`、`TIMER_MEET`；录音三件套挂到语音页。
+- 删除 `meeting/` crate（`git rm -r`）与 `tools/meeting-{record,schedule,remind}.ps1`。
+- `tools/deploy-local.ps1`、`tools/release.ps1`、`installer/install.ps1`：只再拷
+  `record-voice.ps1` + `asr-sensevoice.py`；完整性清单同步。
+- `tools/shot-settings.ps1`：页表改 2001–2007；`tools/check-settings-shots.py` 的 R5 从"橙"改成
+  "蓝"（`#1F5FD0`/`#174AA6`）。
+- 验证：`cargo clippy --release` 0 警告，`cargo test --release` **26 passed**，
+  七页截图 `docs/design/proposed/` 全部重拍，像素检查 **7/7 通过**。
+
+**踩到的坑（写下来省下一次）**
+
+1. `apply_patch` 改写 `.ps1` 会**剥掉 UTF-8 BOM**。PowerShell 5.1 没有 BOM 就按 GBK 读，
+   整个脚本变乱码、报 `Unexpected token`。改完 `.ps1` 必须补 BOM：
+   `[IO.File]::WriteAllBytes($p, [byte[]](0xEF,0xBB,0xBF) + [IO.File]::ReadAllBytes($p))`。
+2. 会议页撤掉后 `Form::edit_multi` 没人用，`dead_code` 会挡 clippy —— 该删就删，别 `#[allow]`。
+
 ## 本轮第七轮：照搜狗输入法设置窗重做（2026-12-21 凌晨，接上一节）
 
 用户连着给了四张**搜狗输入法设置窗**的截图当参考：「参考一下这个帮我全部重新改下吧」。

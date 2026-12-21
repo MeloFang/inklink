@@ -77,21 +77,10 @@ const ID_AI_PROVIDER_OLLAMA: usize = 134;
 const ID_AI_PROVIDER_OPENAI: usize = 135;
 const ID_HINT: usize = 113;
 const ID_AI_KEY: usize = 112;
-/// 会议页：邀请框、入会、线下录音开关、转写。
-const ID_MEETING_INVITE: usize = 120;
-const ID_MEETING_JOIN: usize = 121;
+/// 语音页的录音三件套：录音目录、开始/停止录音、转写录音。
 const ID_REC_DIR: usize = 124;
-/// 会议记录目录（MeetingDir）。**不能与 ID_MEETING_JOIN_REC(125) 重号**：
-/// 2026-12-02 加这个控件时撞号了——WM_COMMAND 按 ID 分发，在会议目录框里
-/// 打字会误触「入会并听记」（真机上差点自动录会议）。
-const ID_MEETING_DIR: usize = 126;
 const ID_REC_TOGGLE: usize = 122;
 const ID_REC_TRANSCRIBE: usize = 123;
-const ID_MEETING_JOIN_REC: usize = 125;
-/// 排期听记（会前 5 分钟提醒，用户可选自动入会）
-const ID_MEETING_SCHEDULE: usize = 127;
-/// 取消已排的听记任务（会议页）。128 是 127 紧邻的下一个空位。
-const ID_MEETING_CANCEL: usize = 128;
 /// 语音页两个档位的下载按钮（一个档位一个按钮，不是一个按钮选档位：
 /// 用户是「我要会议转写」才点 229 MB，不该先选再确认）
 const ID_VOICE_DICTATION: usize = 130;
@@ -124,19 +113,16 @@ thread_local! {
 
 /// 页签按钮的 ID：2001..2006，顺序就是页序。
 const ID_TAB_FIRST: usize = 2001;
-/// 六页的标题。改顺序要连带改 `build_ui` 里每个控件挂在哪一页。
-const PAGE_TITLES: [&str; 8] = [
-    "输入", "外观", "学习", "词库", "AI", "会议", "语音", "关于",
-];
+/// 七页的标题。改顺序要连带改 `build_ui` 里每个控件挂在哪一页。
+const PAGE_TITLES: [&str; 7] = ["输入", "外观", "学习", "词库", "AI", "语音", "关于"];
 const PAGE_COUNT: usize = PAGE_TITLES.len();
 const PAGE_INPUT: usize = 0;
 const PAGE_LOOK: usize = 1;
 const PAGE_LEARN: usize = 2;
 const PAGE_CORPUS: usize = 3;
 const PAGE_AI: usize = 4;
-const PAGE_MEETING: usize = 5;
-const PAGE_VOICE: usize = 6;
-const PAGE_ABOUT: usize = 7;
+const PAGE_VOICE: usize = 5;
+const PAGE_ABOUT: usize = 6;
 
 /// 客户区大小：按控件最多的 AI 页定，切页不改窗口大小。
 const CLIENT_W: i32 = 840;
@@ -198,7 +184,7 @@ const NAV_X: i32 = 10;
 /// 分组之间的额外空当（输入法 / 智能 / 关于）
 const NAV_GROUP_GAP: i32 = 16;
 /// 每页属于哪一组：0 输入法本体，1 智能，2 关于
-const NAV_GROUPS: [usize; PAGE_COUNT] = [0, 0, 0, 0, 1, 1, 1, 2];
+const NAV_GROUPS: [usize; PAGE_COUNT] = [0, 0, 0, 0, 1, 1, 2];
 /// 关于页图标边长（同上，取 64 档）
 const ABOUT_ICON: i32 = 64;
 /// 页标题 STATIC 的 y 与高（仿宋 26px 的单元格比字高出一截，给足才不裁字）
@@ -237,7 +223,7 @@ fn nav_rules() -> [i32; 2] {
     [a + (b - a) / 2, nav_y(PAGE_ABOUT) - 12]
 }
 
-/// 当前停在第八页的哪一页。自绘导航项要它才知道谁该高亮。
+/// 当前停在第七页的哪一页。自绘导航项要它才知道谁该高亮。
 static CURRENT_PAGE: AtomicUsize = AtomicUsize::new(0);
 
 const PROJECT_URL: &str = "https://github.com/MeloFang/inklink";
@@ -266,13 +252,8 @@ struct Ui {
     hint: HWND,
     corpus: HWND,
     record_dir: HWND,
-    /// 会议记录目录（MeetingDir）：会议纪要/转写稿归档到哪；留空 = 跟随笔记目录
-    meeting_dir: HWND,
-
-    meeting_invite: HWND,
     rec_toggle: HWND,
     rec_transcribe: HWND,
-    meeting_join_rec: HWND,
     /// 语音页：两个档位的状态行、下载按钮、进度行、模型目录
     voice_state_dic: HWND,
     voice_state_meet: HWND,
@@ -283,10 +264,10 @@ struct Ui {
     status: HWND,
     /// 本窗句柄（重绘时要用）
     hwnd: HWND,
-    /// 左侧栏 8 个导航项（下标 = 页序）
+    /// 左侧栏 7 个导航项（下标 = 页序）
     nav: Vec<HWND>,
     /// 每页的控件（下标 = 页序）。建窗时一次全建好，切页只改可见性，
-    /// 所以 `read_form` 不管当前停在哪一页，都能读到八页的全部值。
+    /// 所以 `read_form` 不管当前停在哪一页，都能读到七页的全部值。
     pages: [Vec<HWND>; PAGE_COUNT],
     /// 卡片边框矩形（页序 + 矩形）。父窗口画，子控件在上面 —— 这样卡片里
     /// 放原生控件也不用把每个控件都做成自绘。
@@ -341,7 +322,6 @@ fn read_form(ui: &Ui) -> Result<Config, String> {
         // 笔记目录可以留空（= 导入脚本用内置默认）
         corpus_path: text_of(ui.corpus).trim().to_string(),
         record_dir: text_of(ui.record_dir).trim().to_string(),
-        meeting_dir: text_of(ui.meeting_dir).trim().to_string(),
     })
 }
 
@@ -363,12 +343,8 @@ struct Config {
     hint: bool,
     /// 笔记目录（Obsidian 库）；空 = 导入脚本用内置默认
     corpus_path: String,
-    /// 录音目录（会议页用）；空 = %LOCALAPPDATA%\inklink\record
+    /// 录音目录（语音页用）；空 = %LOCALAPPDATA%\inklink\record
     record_dir: String,
-    /// 会议记录目录（MeetingDir）：会议纪要归档到哪；空 = 跟随笔记目录
-    /// 与 corpus_path（笔记目录/词库导入源）分开——2026-12-02 的教训：
-    /// 以前只有 NotesDir，用户改会议归档位置把词库导入源一起改了。
-    meeting_dir: String,
 }
 
 /// 地址留空就当默认值。**不能把空串写进注册表**：引擎那边空串也会退回默认，
@@ -577,7 +553,6 @@ fn default_config() -> Config {
         hint: false,
         corpus_path: String::new(),
         record_dir: String::new(),
-        meeting_dir: String::new(),
     }
 }
 
@@ -607,7 +582,6 @@ fn load_config() -> Config {
         let hint = matches!(read_dword(h, "Hint"), Some(v) if v != 0);
         let corpus_path = read_sz(h, "NotesDir").unwrap_or_default();
         let record_dir = read_sz(h, "RecordDir").unwrap_or_default();
-        let meeting_dir = read_sz(h, "MeetingDir").unwrap_or_default();
         RegCloseKey(h);
         Config {
             dark,
@@ -623,7 +597,6 @@ fn load_config() -> Config {
             hint,
             corpus_path,
             record_dir,
-            meeting_dir,
         }
     }
 }
@@ -645,8 +618,7 @@ fn save_config(c: Config) -> bool {
             && write_sz(h, "AI_ApiKey", &c.ai_key)
             && write_dword(h, "Hint", if c.hint { 1 } else { 0 })
             && write_sz(h, "NotesDir", &c.corpus_path)
-            && write_sz(h, "RecordDir", &c.record_dir)
-            && write_sz(h, "MeetingDir", &c.meeting_dir);
+            && write_sz(h, "RecordDir", &c.record_dir);
         RegCloseKey(h);
         ok
     }
@@ -707,7 +679,6 @@ unsafe fn fill_form(ui: &Ui, c: &Config) {
     set_text(ui.undo, &c.undo_ms.to_string());
     set_text(ui.corpus, &c.corpus_path);
     set_text(ui.record_dir, &c.record_dir);
-    set_text(ui.meeting_dir, &c.meeting_dir);
     set_check(ui.ai_enable, c.ai_enabled);
     set_check(ui.ai_provider_ollama, c.ai_provider != "openai");
     set_check(ui.ai_provider_openai, c.ai_provider == "openai");
@@ -1456,32 +1427,6 @@ impl<'a> Form<'a> {
         c
     }
 
-    unsafe fn edit_multi(&self, x: i32, y: i32, w: i32, h: i32, id: usize) -> HWND {
-        const ES_MULTILINE: u32 = 0x0004;
-        const ES_AUTOVSCROLL: u32 = 0x0040;
-        // 故意不加 WS_VSCROLL：它会让滚动条常显，空框里也挂一条；
-        // 只留 ES_AUTOVSCROLL，内容超了系统自己给滚动条。
-        let style = WS_TABSTOP | ES_AUTOHSCROLL as u32 | ES_MULTILINE | ES_AUTOVSCROLL;
-        let c = self.put(
-            "EDIT",
-            "",
-            style,
-            (x + 6, y + 5, w - 12, h - 10),
-            id,
-            theme::Font::Body,
-        );
-        self.frames.borrow_mut().push((
-            self.page,
-            RECT {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-        ));
-        c
-    }
-
     /// 和输入框同高的小按钮（放在输入框右边成对出现）
     unsafe fn small_button(&self, t: &str, x: i32, y: i32, w: i32, id: usize) -> HWND {
         self.put(
@@ -1812,69 +1757,7 @@ unsafe fn build_ui(hwnd: HWND) {
         });
     }
 
-    // ── 6 会议 ────────────────────────────────────────────
-    {
-        let p = PAGE_MEETING;
-        let mut f = Form::new(hwnd, &pages, &labels, &frames, &cards, &dividers, &layers, p);
-        f.title("会议");
-        f.desc("线上会议一键入会听记，线下会议录音后转写。");
-
-        f.begin();
-        let mut cy = f.y;
-        f.caption(
-            "线上会议：把邀请整段粘进来（微信 / 短信里的文字都行）",
-            f.ix(),
-            cy,
-            460,
-        );
-        cy += H_LABEL + GAP_LABEL_CTL;
-        let meeting_invite = f.edit_multi(f.ix(), cy, f.iw(), 72, ID_MEETING_INVITE);
-        cy += 72 + GAP_CTL_HELP;
-        // 四个按钮同规格同字重（评审 3.4 的第二个选项）：这一组没有唯一主操作，
-        // 靠加粗某一个建立层级只会让人猜
-        let _join = f.small_button("解析并入会", f.ix(), cy, 108, ID_MEETING_JOIN);
-        let join_rec = f.small_button("入会并听记", f.ix() + 116, cy, 108, ID_MEETING_JOIN_REC);
-        let _schedule = f.small_button("排期听记", f.ix() + 232, cy, 96, ID_MEETING_SCHEDULE);
-        let _cancel = f.small_button("取消排期", f.ix() + 336, cy, 96, ID_MEETING_CANCEL);
-        cy += H_CTL + GAP_CTL_HELP;
-        f.help(
-            "排期会在会前 5 分钟弹框问你要不要替你入会；选替你就自动入会、录音、到点自动停、转写归档。",
-            cy,
-            1,
-        );
-        cy += theme::LINE_HELP;
-        f.y = cy;
-        f.end();
-
-        f.begin();
-        cy = f.y;
-        f.caption("录音目录（留空 = %LOCALAPPDATA%\\inklink\\record）", f.ix(), cy, 460);
-        cy += H_LABEL + GAP_LABEL_CTL;
-        let record_dir = f.edit_mono(f.ix(), cy, f.iw(), ID_REC_DIR);
-        cy += H_CTL + GAP_GROUP;
-        f.caption("会议记录目录（留空 = 跟随词库页的笔记目录）", f.ix(), cy, 460);
-        cy += H_LABEL + GAP_LABEL_CTL;
-        let meeting_dir = f.edit_mono(f.ix(), cy, f.iw(), ID_MEETING_DIR);
-        cy += H_CTL + GAP_CTL_HELP;
-        let rec_toggle = f.small_button("开始录音", f.ix(), cy, 108, ID_REC_TOGGLE);
-        let rec_transcribe = f.small_button("转写录音", f.ix() + 116, cy, 108, ID_REC_TRANSCRIBE);
-        cy += H_CTL;
-        f.y = cy;
-        f.end();
-
-        // 会议页控件多，这一页不放「生效时机」（会和卡片挤在一起）
-        UI.with(|u| {
-            let mut u = u.borrow_mut();
-            u.meeting_invite = meeting_invite;
-            u.meeting_join_rec = join_rec;
-            u.record_dir = record_dir;
-            u.meeting_dir = meeting_dir;
-            u.rec_toggle = rec_toggle;
-            u.rec_transcribe = rec_transcribe;
-        });
-    }
-
-    // ── 7 语音 ────────────────────────────────────────────
+    // ── 6 语音 ────────────────────────────────────────────
     {
         let p = PAGE_VOICE;
         let mut f = Form::new(hwnd, &pages, &labels, &frames, &cards, &dividers, &layers, p);
@@ -1933,11 +1816,22 @@ unsafe fn build_ui(hwnd: HWND) {
         );
         labels.borrow_mut().push((progress, theme::TEXT_SECONDARY));
         cy += 2 * theme::LINE_HELP;
+        f.divider(cy - GAP_GROUP / 2);
+
+        // 录音：麦克风 → 本机 wav → 用会议转写档离线转写（原来在「会议」页，
+        // 那页撤掉后搬到这儿，因为它和语音栈是同一件事）。
+        f.caption("录音目录（留空 = %LOCALAPPDATA%\\inklink\\record）", f.ix(), cy, 460);
+        cy += H_LABEL + GAP_LABEL_CTL;
+        let record_dir = f.edit_mono(f.ix(), cy, f.iw(), ID_REC_DIR);
+        cy += H_CTL + GAP_CTL_HELP;
+        let rec_toggle = f.small_button("开始录音", f.ix(), cy, 108, ID_REC_TOGGLE);
+        let rec_transcribe = f.small_button("转写录音", f.ix() + 116, cy, 108, ID_REC_TRANSCRIBE);
+        cy += H_CTL;
         f.y = cy;
         f.end();
         f.note2(
             "生效时机：下完就能用，不用重启。浮条麦克风 →「语音上屏」用省电档；",
-            "「会议录音」会后转写用会议转写档。",
+            "「开始录音」录完点「转写录音」，用会议转写档离线转写。",
         );
         UI.with(|u| {
             let mut u = u.borrow_mut();
@@ -1947,10 +1841,13 @@ unsafe fn build_ui(hwnd: HWND) {
             u.voice_dl_meet = dl_meet;
             u.voice_dir = voice_dir;
             u.voice_progress = progress;
+            u.record_dir = record_dir;
+            u.rec_toggle = rec_toggle;
+            u.rec_transcribe = rec_transcribe;
         });
     }
 
-    // ── 8 关于 ────────────────────────────────────────────
+    // ── 7 关于 ────────────────────────────────────────────
     {
         let p = PAGE_ABOUT;
         let mut f = Form::new(hwnd, &pages, &labels, &frames, &cards, &dividers, &layers, p);
@@ -2222,9 +2119,9 @@ fn import_all(notes: &str, exe_dir: &std::path::Path) -> String {
     msg
 }
 
-// ── 会议页（M5.5）────────────────────────────────────────────
-// 这一页只做两件事：把邀请变成"客户端入会"，把麦克风声音变成录音文件。
-// 干活的脚本随安装包放在 exe 同目录：inklink-meeting.exe / record-voice.ps1 / asr-sensevoice.py。
+// ── 录音（语音页）─────────────────────────────────────────────
+// 麦克风采集在本进程起子进程（record-voice.ps1），wav 落到录音目录；
+// 转写交给 asr-sensevoice.py + 会议转写档模型，全程离线，不上传。
 
 static REC_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
@@ -2270,218 +2167,11 @@ fn recorder_running() -> bool {
     }
 }
 
-/// 多行文本框的内容（邀请可能几百字，`text_of` 的 512 缓冲不够）。
-fn text_of_long(h: HWND) -> String {
-    let mut buf = vec![0u16; 8192];
-    let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
-    let n = if n < 0 { 0 } else { n as usize };
-    String::from_utf16_lossy(&buf[..n.min(buf.len())])
-}
-
 fn exe_dir() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|x| x.to_path_buf()))
         .unwrap_or_default()
-}
-
-/// 排期听记：把邀请交给 meeting-schedule.ps1，按会议时间排「会前 N 分钟提醒」。
-///
-/// 为什么不在设置窗里自己算时间：解析/时区/格式差异都在 PowerShell 脚本里处理过，
-/// 设置窗只负责"把邀请写过去、把结果念给用户听"（脚本输出带 OK:/FAIL: 前缀）。
-fn on_meeting_schedule() {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let ui = UI.with(|u| u.borrow().to_snapshot());
-    let text = text_of_long(ui.meeting_invite);
-    if text.trim().is_empty() {
-        set_status("先把会议邀请粘到上面的框里（要含会议时间，比如 2026-12-03 10:30）。");
-        return;
-    }
-    let script = exe_dir().join("meeting-schedule.ps1");
-    if !script.is_file() {
-        set_status("找不到 meeting-schedule.ps1 —— 重新部署一次再试。");
-        return;
-    }
-    let inv = std::env::temp_dir().join("inklink-invite.txt");
-    if std::fs::write(&inv, text.as_bytes()).is_err() {
-        set_status("写临时文件失败，检查 %TEMP% 权限。");
-        return;
-    }
-    set_status_now("正在排期…");
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(&script)
-        .arg("-InviteFile")
-        .arg(&inv)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match out {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            let line = stdout
-                .lines()
-                .find(|l| l.starts_with("OK:") || l.starts_with("FAIL:"))
-                .unwrap_or("排期没有输出结果");
-            let msg = line.trim_start_matches("OK: ").trim_start_matches("FAIL: ");
-            set_status(msg);
-        }
-        Err(e) => set_status(&format!("排期脚本没跑起来：{e}")),
-    }
-}
-
-fn on_meeting_join() {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let ui = UI.with(|u| u.borrow().to_snapshot());
-    let text = text_of_long(ui.meeting_invite);
-    if text.trim().is_empty() {
-        set_status("先把会议邀请粘到上面的框里（整段，含会议号）。");
-        return;
-    }
-    let exe = exe_dir().join("inklink-meeting.exe");
-    if !exe.is_file() {
-        set_status("找不到 inklink-meeting.exe —— 重新部署一次（tools\\deploy-local.ps1）再试。");
-        return;
-    }
-    // 命令行转义在 Windows 上很脆：邀请写临时文件，让解析器自己读
-    let inv = std::env::temp_dir().join("inklink-invite.txt");
-    if std::fs::write(&inv, text.as_bytes()).is_err() {
-        set_status("写临时文件失败，检查 %TEMP% 权限。");
-        return;
-    }
-    set_status_now("正在解析邀请并唤起客户端…");
-    match Command::new(&exe)
-        .arg(&inv)
-        .arg("--launch")
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        Ok(out) => {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let mut parts: Vec<String> = Vec::new();
-            for line in s.lines() {
-                let t = line.trim();
-                if t.starts_with("客户端") || t.starts_with("目标") || t.contains("已唤起") {
-                    parts.push(t.to_string());
-                }
-            }
-            let msg = if parts.is_empty() {
-                "已发出入会请求，看看会议客户端起来没有。".to_string()
-            } else {
-                parts.join(" ｜ ")
-            };
-            set_status(&msg);
-        }
-        Err(e) => set_status(&format!("唤起失败：{e}")),
-    }
-}
-
-fn on_meeting_join_rec(hwnd: HWND) {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    // 已在听记中（编排子进程还活着）：这一刀是"停止"——写 rec.stop 让录音收尾、
-    // 触发脚本自动转写。不在听记中：起一条完整链路。
-    let running = {
-        let mut g = MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
-        match g.as_mut() {
-            None => false,
-            Some(c) => match c.try_wait().ok().flatten() {
-                Some(_) => {
-                    *g = None;
-                    false
-                }
-                None => true,
-            },
-        }
-    };
-    if running {
-        let _ = std::fs::write(rec_stop_file(), b"stop");
-        set_status("正在停止：录音收尾后会自动转写出 .md。");
-        return;
-    }
-
-    let ui = UI.with(|u| u.borrow().to_snapshot());
-    let text = text_of_long(ui.meeting_invite);
-    if text.trim().is_empty() {
-        set_status("先把会议邀请粘到上面的框里（整段，含会议号）。");
-        return;
-    }
-    let script = exe_dir().join("meeting-record.ps1");
-    if !script.is_file() {
-        set_status("找不到 meeting-record.ps1 —— 重新部署一次再试。");
-        return;
-    }
-    let inv = std::env::temp_dir().join("inklink-invite.txt");
-    if std::fs::write(&inv, text.as_bytes()).is_err() {
-        set_status("写临时文件失败，检查 %TEMP% 权限。");
-        return;
-    }
-    let stage = local_inklink_dir().join("meeting.stage");
-    let spawned = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-        .arg(&script)
-        .arg("-InviteFile")
-        .arg(&inv)
-        .arg("-StageFile")
-        .arg(&stage)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
-    match spawned {
-        Ok(c) => {
-            // 编排脚本内部会调 record-voice / asr，各自有超时与锁兜底（见 #2/#3/#4）。
-            *MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
-            unsafe { SetTimer(hwnd, TIMER_MEET, 1000, None) };
-            set_status("听记中…入会后自动录音，点「停止听记」结束。");
-            UI.with(|u| unsafe { set_text(u.borrow().meeting_join_rec, "停止听记") });
-        }
-        Err(e) => set_status(&format!("听记没能启动：{e}")),
-    }
-}
-
-/// 正在跑的听记编排子进程（同一时刻只允许一个）。
-static MEETREC_CHILD: std::sync::Mutex<Option<std::process::Child>> =
-    std::sync::Mutex::new(None);
-const TIMER_MEET: usize = 3;
-
-/// WM_TIMER 每秒调一次：把 meeting.stage 最后一条刷到状态行；子进程退出即收尾。
-fn poll_meeting_stage(hwnd: HWND) {
-    let line = std::fs::read_to_string(local_inklink_dir().join("meeting.stage"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .next_back()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| l.split('|').next().unwrap_or("").to_string())
-        });
-    if let Some(l) = line {
-        set_status(&l);
-    }
-    let exited = {
-        let mut g = MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner());
-        match g.as_mut() {
-            None => true,
-            Some(c) => c.try_wait().ok().flatten().is_some(),
-        }
-    };
-    if exited {
-        let _ = unsafe { KillTimer(hwnd, TIMER_MEET) };
-        *MEETREC_CHILD.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        UI.with(|u| unsafe { set_text(u.borrow().meeting_join_rec, "入会并听记") });
-    }
 }
 
 fn on_rec_toggle() {
@@ -2874,43 +2564,6 @@ fn poll_model_status(hwnd: HWND) {
 }
 
 /// 取消已排的听记任务（会议页）。排期靠 Windows 计划任务，所以取消也是它。
-fn on_meeting_cancel() {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let script = exe_dir().join("meeting-schedule.ps1");
-    if !script.is_file() {
-        set_status("找不到 meeting-schedule.ps1 —— 重新部署一次再试。");
-        return;
-    }
-    set_status_now("正在取消排期…");
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(&script)
-        .arg("-Cancel")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match out {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            let line = stdout
-                .lines()
-                .find(|l| l.starts_with("OK:") || l.starts_with("FAIL:"))
-                .unwrap_or("取消排期没有输出结果");
-            set_status(line.trim_start_matches("OK: ").trim_start_matches("FAIL: "));
-        }
-        Err(e) => set_status(&format!("取消排期脚本没跑起来：{e}")),
-    }
-}
-
 fn set_status(msg: &str) {
     UI.with(|u| unsafe { set_text(u.borrow().status, msg) });
 }
@@ -3023,12 +2676,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     );
                 }
                 ID_IMPORT => on_import(),
-                ID_MEETING_JOIN => on_meeting_join(),
                 ID_REC_TOGGLE => on_rec_toggle(),
                 ID_REC_TRANSCRIBE => on_rec_transcribe(hwnd),
-                ID_MEETING_JOIN_REC => on_meeting_join_rec(hwnd),
-                ID_MEETING_SCHEDULE => on_meeting_schedule(),
-                ID_MEETING_CANCEL => on_meeting_cancel(),
                 ID_VOICE_DICTATION => on_voice_download(hwnd, "dictation"),
                 ID_VOICE_MEETING => on_voice_download(hwnd, "meeting"),
                 id => {
@@ -3089,8 +2738,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             if wp == TIMER_ASR {
                 poll_asr_status(hwnd);
-            } else if wp == TIMER_MEET {
-                poll_meeting_stage(hwnd);
             } else if wp == TIMER_MODEL {
                 poll_model_status(hwnd);
             }
@@ -3322,12 +2969,11 @@ mod tests {
 
     #[test]
     fn 页签_id_对应全部页_别的_id_不算() {
-        // M5.2 加了「语音」页后共 8 页（输入/外观/学习/词库/AI/会议/语音/关于）。
+        // 2026-12-21 撤掉「会议」页后共 7 页（输入/外观/学习/词库/AI/语音/关于）。
         assert_eq!(page_of_tab(2001), Some(0));
         assert_eq!(page_of_tab(2006), Some(5));
         assert_eq!(page_of_tab(2007), Some(6));
-        assert_eq!(page_of_tab(2008), Some(7));
-        assert_eq!(page_of_tab(2009), None);
+        assert_eq!(page_of_tab(2008), None);
         assert_eq!(PAGE_TITLES[PAGE_VOICE], "语音");
         assert_eq!(page_of_tab(2000), None);
         assert_eq!(page_of_tab(ID_SAVE), None);

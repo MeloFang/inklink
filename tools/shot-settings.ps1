@@ -34,12 +34,11 @@ $pages = @(
     @{ Id = 2003; Name = 'learn' },
     @{ Id = 2004; Name = 'corpus' },
     @{ Id = 2005; Name = 'ai' },
-    @{ Id = 2006; Name = 'meeting' },
-    @{ Id = 2007; Name = 'voice' },
-    @{ Id = 2008; Name = 'about' }
+    @{ Id = 2006; Name = 'voice' },
+    @{ Id = 2007; Name = 'about' }
 )
 if ($Tab -ne 0) { $pages = @($pages | Where-Object { $_.Id -eq $Tab }) }
-if ($pages.Count -eq 0) { throw "没有这个页：$Tab（有效 2001–2008）" }
+if ($pages.Count -eq 0) { throw "没有这个页：$Tab（有效 2001–2007）" }
 if (-not (Test-Path $Exe)) { throw "找不到 $Exe —— 先跑 tools\deploy-local.ps1" }
 
 function Get-MainWindow([System.Diagnostics.Process]$proc) {

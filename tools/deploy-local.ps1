@@ -109,10 +109,8 @@ $setIco = Join-Path $root 'installer\inklink-settings.ico'
 if (Test-Path $setIco) { Copy-Item $setIco (Join-Path $PF 'inklink-settings.ico') -Force }
 
 # 设置窗：浮条菜单点「设置…」时按 DLL 同目录找它
-# 会议页（M5.5）三件套：设置在 exe 同目录找它们
-$meetingExe = Join-Path $root 'meeting\target\release\inklink-meeting.exe'
-if (Test-Path $meetingExe) { Copy-Item $meetingExe (Join-Path $PF 'inklink-meeting.exe') -Force }
-foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py', 'meeting-record.ps1', 'meeting-schedule.ps1', 'meeting-remind.ps1') {
+# 录音/转写脚本（语音页）：设置在 exe 同目录找它们
+foreach ($f in 'record-voice.ps1', 'asr-sensevoice.py') {
     $src = Join-Path $root "tools\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $PF $f) -Force }
 }

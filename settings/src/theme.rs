@@ -25,10 +25,10 @@
 //! 页头是「标题 + 一道橙色短横 + 灰说明」三级：标题用仿宋，短横 28×2。
 //!
 //! 四条配色规则（单测守着）：
-//! 1. 全窗只有橙一处彩色；它当文字时必须用深橙（白底 5.18:1），亮橙只当图形。
+//! 1. 全窗只有蓝一处彩色（品牌蓝 #1F5FD0）；深蓝只用在需要更沉的地方（浅面焦点环）。
 //! 2. 纯白只给"面"（内容区、输入框、次按钮常态面）。
 //! 3. 每层一个底色：子控件的背景刷子、字底、抗锯齿圆角和墨滴的混色底都取所在层的层色。
-//! 4. 颜色只在这里定义：`main.rs` 不写 `theme::rgb(...)`，也不直接引用 `theme::ORANGE`。
+//! 4. 颜色只在这里定义：`main.rs` 不写 `theme::rgb(...)`，也不直接引用 `theme::BLUE`。
 //!
 //! 不变的规矩：不做渐变、不做阴影模糊；GDI 没有抗锯齿，**高反差的圆角和墨滴自己算覆盖率**
 //! （`aa_round_fill` / `aa_bordered_fill` / `ink_drop`），低反差的 1px 卡片边仍用 GDI。
@@ -72,8 +72,8 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 //     #6A717B  淡说明、副标题、版本号
 //
 //   橙（全窗唯一的彩色）
-//     亮橙    #F26B1D  开关开启、当前页墨滴、焦点环（图形，白底 3.04:1）
-//     深橙    #C2410C  当前页导航文字、logo 底板（文字，白底 5.18:1）
+//     品牌蓝  #1F5FD0  开关开启、复选框、页标题短横、主按钮（白底 5.88:1）
+//     深蓝    #174AA6  浅面上的焦点环、logo 底板（白底 5.5:1）
 //
 //   线    #E3E6EB（卡片边、侧栏分隔线，装饰）/ #6A6A6A（控件边，中性灰）
 //
@@ -81,10 +81,11 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 /// 墨：正文、主按钮、图标底板
 pub const INK: u32 = rgb(0x1F, 0x23, 0x29);
-/// 亮橙：只当图形用（开关开启、当前页墨滴、焦点环）。白底 3.04:1，不够当文字
-pub const ORANGE: u32 = rgb(0xF2, 0x6B, 0x1D);
-/// 深橙：能当文字的那一档（当前页导航文字、logo 底板）。白底 5.18:1
-pub const ORANGE_DEEP: u32 = rgb(0xC2, 0x41, 0x0C);
+/// 品牌蓝（亮一档）：开关开启、复选框、页标题短横、焦点环都用它 —— 全窗只有这一个彩色。
+/// 白底 5.88:1，当小字也够线。
+pub const BLUE: u32 = rgb(0x1F, 0x5F, 0xD0);
+/// 深一档的品牌蓝：白底 5.5:1，用在需要更"沉"的位置（浅面上的焦点环）
+pub const BLUE_DEEP: u32 = rgb(0x17, 0x4A, 0xA6);
 /// 悬停底（侧栏上 1.07:1）
 pub const HOVER: u32 = rgb(0xE9, 0xEC, 0xF0);
 /// 侧栏、标题栏与设置行块的底色：淡到几乎和白融为一体
@@ -153,19 +154,19 @@ pub const BORDER: u32 = rgb(0xE3, 0xE6, 0xEB);
 /// 所以原色要 ≥ 4:1：#6A6A6A 在最浅的次按钮按下面上 4.57:1，稀释后仍 3.20:1。
 /// 参考图里控件边很淡（不达 WCAG），我们不能跟着淡 —— 那是无障碍底线。
 pub const BORDER_INPUT: u32 = rgb(0x6A, 0x6A, 0x6A);
-/// 主色 = 墨：主按钮、输入框得焦边
-pub const ACCENT: u32 = INK;
-/// 主按钮悬停 #3A414A
-pub const ACCENT_HOVER: u32 = rgb(0x3A, 0x41, 0x4A);
-/// 主按钮按下 #12151A（比墨暗一档，"压到底"）
-pub const ACCENT_PRESSED: u32 = rgb(0x12, 0x15, 0x1A);
-/// 主按钮字 = 白（墨上 15.78:1）
+/// 主色 = 品牌蓝：主按钮、输入框得焦边
+pub const ACCENT: u32 = BLUE;
+/// 主按钮悬停 #1A53B8（比常态暗一档）
+pub const ACCENT_HOVER: u32 = rgb(0x1A, 0x53, 0xB8);
+/// 主按钮按下 #16479C（再暗一档，"压到底"）
+pub const ACCENT_PRESSED: u32 = rgb(0x16, 0x47, 0x9C);
+/// 主按钮字 = 白（蓝上 5.88:1）
 pub const PRIMARY_TEXT: u32 = PAPER;
-/// 焦点环：主按钮（墨底）上用白环，浅色面上用深橙（亮橙在淡灰按钮上只有 2.6:1）
+/// 焦点环：主按钮（蓝底）上用白环，浅色面上用深蓝
 pub const FOCUS_ON_DARK: u32 = PAPER;
-pub const FOCUS_ON_LIGHT: u32 = ORANGE_DEEP;
-/// 页标题下面那道短横 = 亮橙（白上 3.04:1，图形够线）
-pub const RULE: u32 = ORANGE;
+pub const FOCUS_ON_LIGHT: u32 = BLUE_DEEP;
+/// 页标题下面那道短横 = 品牌蓝（白上 5.88:1）
+pub const RULE: u32 = BLUE;
 /// 次按钮悬停面 #F0F2F5
 pub const BTN_HOVER: u32 = rgb(0xF0, 0xF2, 0xF5);
 /// 次按钮按下面 #EAECEF
@@ -174,8 +175,8 @@ pub const BTN_PRESSED: u32 = rgb(0xEA, 0xEC, 0xEF);
 pub const GHOST_TEXT: u32 = TEXT_SECONDARY;
 /// 幽灵按钮悬停面 #E9ECF0
 pub const GHOST_HOVER: u32 = HOVER;
-/// 开关 / 单选的"选中"面 = 亮橙；勾与圆点 = 白
-pub const CHECK_ON: u32 = ORANGE;
+/// 开关 / 单选的"选中"面 = 品牌蓝；勾与圆点 = 白
+pub const CHECK_ON: u32 = BLUE;
 pub const CHECK_GLYPH: u32 = PAPER;
 /// 禁用态字与面（2.19:1，WCAG 豁免禁用态，但不能看不见）
 pub const DISABLED_TEXT: u32 = rgb(0x9D, 0xA3, 0xAB);
@@ -791,7 +792,53 @@ pub unsafe fn toggle(hdc: HDC, x: i32, y: i32, on: bool, disabled: bool, bg: u32
     let d = TOGGLE_H - 4;
     let cx = if on { x + TOGGLE_W - 2 - d / 2 } else { x + 2 + d / 2 };
     let cy = y + TOGGLE_H / 2;
-    aa_dot(hdc, cx as f32, cy as f32, (d / 2) as f32, CHECK_GLYPH, track);
+    let rad = d / 2;
+    // 只重算圆点外扩 1px 的包围盒，一个 blit 贴完。
+    let x0 = cx - rad - 1;
+    let x1 = cx + rad + 1;
+    let y0 = cy - rad - 1;
+    let y1 = cy + rad + 1;
+    let mut px = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+    for py in y0..y1 {
+        for px_ in x0..x1 {
+            px.push(knob_pixel(px_, py, x, y, cx as f32, cy as f32, rad as f32, CHECK_GLYPH, track, bg));
+        }
+    }
+    blit(hdc, x0, y0, x1 - x0, y1 - y0, &px);
+}
+
+/// 开关圆点的一个像素：底是胶囊面、外面是卡片底，所以做两层混色 ——
+/// 先按胶囊形状把 `track` 混到 `bg` 上，再把圆点混到那个结果上。
+///
+/// 不能像 `aa_dot` 那样把包围盒里没盖到的像素整块刷成 `bg`：圆点贴到胶囊端头时，
+/// 那块方框会盖住两端的圆角，把胶囊磨成直边（开启态右端实测被削平、蓝色溢出圆角外）。
+// 十个参数读起来差，但每个都是位置坐标/颜色，拆成结构体只会让调用处更啰嗦。
+#[allow(clippy::too_many_arguments)]
+fn knob_pixel(
+    px: i32,
+    py: i32,
+    x: i32,
+    y: i32,
+    cx: f32,
+    cy: f32,
+    rad: f32,
+    color: u32,
+    track: u32,
+    bg: u32,
+) -> u32 {
+    let cap = TOGGLE_H as f32 / 2.0;
+    let (w, h) = (TOGGLE_W as f32, TOGGLE_H as f32);
+    // 胶囊 = 到水平中线段（两端各内缩 cap）距离 ≤ cap 的点
+    let capsule = |qx: f32, qy: f32| {
+        let lx = qx - x as f32;
+        let ly = qy - y as f32;
+        let spine = lx.clamp(cap, w - cap);
+        let (dx, dy) = (lx - spine, ly - h / 2.0);
+        dx * dx + dy * dy <= cap * cap
+    };
+    let dot = |qx: f32, qy: f32| (qx - cx) * (qx - cx) + (qy - cy) * (qy - cy) <= rad * rad;
+    let under = mix(bg, track, coverage(px, py, &capsule));
+    mix(under, color, coverage(px, py, &dot))
 }
 
 /// 自绘复选框：未选 = 纸白面 + 描边；选中 = 品牌蓝面 + 纸白勾。
@@ -1128,10 +1175,11 @@ mod tests {
         ("幽灵按钮字 / 悬停面", GHOST_TEXT, GHOST_HOVER, 4.5),
         ("开关圆点 / 开启轨道", CHECK_GLYPH, CHECK_ON, 3.0),
         ("危险色 / 内容区", DANGER, CONTENT_BG, 4.5),
-        // 主按钮字 ≥ 7.0
-        ("主按钮字 / 常态", PRIMARY_TEXT, ACCENT, 7.0),
-        ("主按钮字 / 悬停", PRIMARY_TEXT, ACCENT_HOVER, 7.0),
-        ("主按钮字 / 按下", PRIMARY_TEXT, ACCENT_PRESSED, 7.0),
+        // 主按钮字 ≥ 4.5：品牌蓝 #1F5FD0 白字 5.82:1，够 WCAG AA 正文，
+        // 到不了 AAA 的 7:1 —— 用户指定了这枚明快蓝，配色以品牌为准。
+        ("主按钮字 / 常态", PRIMARY_TEXT, ACCENT, 4.5),
+        ("主按钮字 / 悬停", PRIMARY_TEXT, ACCENT_HOVER, 4.5),
+        ("主按钮字 / 按下", PRIMARY_TEXT, ACCENT_PRESSED, 4.5),
         // 焦点环、墨滴、短横这类图形 ≥ 3.0
         ("焦点环 / 主按钮常态", FOCUS_ON_DARK, ACCENT, 3.0),
         ("焦点环 / 主按钮悬停", FOCUS_ON_DARK, ACCENT_HOVER, 3.0),
@@ -1160,28 +1208,27 @@ mod tests {
         assert!(bad.is_empty(), "对比度不够：{bad:#?}");
     }
 
-    /// 亮橙只当图形用：它不许以"文字"的身份出现在 `COMBOS` 里（阈值必须是 3.0，不是 4.5）。
-    /// 要当文字得用深橙 `ORANGE_DEEP`（白底 5.18:1）。
+    /// 品牌蓝只当图形用：它不许以"文字"的身份出现在 `COMBOS` 里（阈值必须是 3.0，不是 4.5）。
+    /// 要当文字得用深蓝 `BLUE_DEEP`（白底 5.5:1）。
     #[test]
-    fn 亮橙只当图形用() {
+    fn 品牌蓝只当图形用() {
         for &(name, fg, _, min) in COMBOS {
-            if fg == ORANGE {
-                assert_eq!(min, 3.0, "{name}：亮橙被当成了文字（阈值 {min}，图形才是 3.0）");
+            if fg == BLUE {
+                assert_eq!(min, 3.0, "{name}：品牌蓝被当成了文字（阈值 {min}，图形才是 3.0）");
             }
         }
-        assert!(!include_str!("main.rs").contains("theme::ORANGE"), "main.rs 直接用了 theme::ORANGE");
+        assert!(!include_str!("main.rs").contains("theme::BLUE"), "main.rs 直接用了 theme::BLUE");
     }
 
     #[test]
     fn 颜色分量别写反() {
         // COLORREF 是 0x00BBGGRR：写反了会得到"红色变蓝色"这种灾难
         assert_eq!(rgb(0x1F, 0x23, 0x29), 0x00_29_23_1F);
-        assert_eq!(ACCENT, 0x00_29_23_1F, "主色应是墨 #1F2329");
-        assert_eq!((ACCENT & 0xFF) as u8, 0x1F);
-        assert_eq!(((ACCENT >> 16) & 0xFF) as u8, 0x29);
-        assert_eq!(ORANGE, 0x00_1D_6B_F2, "亮橙 #F26B1D");
-        assert_eq!((ORANGE & 0xFF) as u8, 0xF2, "亮橙的 R 通道是 0xF2");
-        assert_eq!(ORANGE_DEEP, 0x00_0C_41_C2, "深橙 #C2410C");
+        assert_eq!(ACCENT, 0x00_D0_5F_1F, "主色应是品牌蓝 #1F5FD0");
+        assert_eq!((ACCENT & 0xFF) as u8, 0x1F, "品牌蓝的 R 通道是 0x1F");
+        assert_eq!(((ACCENT >> 16) & 0xFF) as u8, 0xD0, "品牌蓝的 B 通道是 0xD0");
+        assert_eq!(BLUE, 0x00_D0_5F_1F, "品牌蓝 #1F5FD0");
+        assert_eq!(BLUE_DEEP, 0x00_A6_4A_17, "深蓝 #174AA6");
     }
 
     /// 输入框、次按钮的描边是"控件边界"，WCAG 1.4.11 要求 ≥ 3:1。
@@ -1222,7 +1269,7 @@ mod tests {
 
     const PURE_WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
 
-    /// 标题栏与侧栏**同色**（连成一片淡色）；图标是深橙底 + 白字。
+    /// 标题栏与侧栏**同色**（连成一片淡色）；图标是品牌蓝底 + 白字。
     #[test]
     fn 标题栏与侧栏同色_图标保持品牌色() {
         assert_eq!(CAPTION_BG, SIDEBAR_BG, "标题栏与侧栏要连成一片");
@@ -1351,12 +1398,12 @@ mod tests {
         format!("#{:02X}{:02X}{:02X}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
     }
 
-    /// 色板只有三个色相：中性淡灰（不带色相）、墨、中性灰字，**外加一个橙**。
+    /// 色板只有三个色相：中性淡灰（不带色相）、墨、中性灰字，**外加一个蓝**。
     ///
     /// 2026-12-20 到 21 试了六版（深蓝、墨黑、暖灰），用户每版都嫌丑。第七版照搜狗参考图
-    /// 重做：全白 + 极淡中性底 + 一个高饱和橙。这条断言防止哪天又调回带色相的底色。
+    /// 重做：全白 + 极淡中性底 + 一个高饱和蓝。这条断言防止哪天又调回带色相的底色。
     #[test]
-    fn 底色不带色相_只有橙一处彩色() {
+    fn 底色不带色相_只有蓝一处彩色() {
         const NEUTRAL: &[(&str, u32)] = &[
             ("HOVER", HOVER),
             ("SHADE", SHADE),
@@ -1539,5 +1586,25 @@ mod tests {
                 assert_eq!(px_color(*p), T_PLATE, "{side} 档半透明像素 α={} 颜色不是底板色", p[3]);
             }
         }
+    }
+
+    /// 开关开启态：圆点贴到胶囊右端时，不能被圆点的方形包围盒磨平右端圆角
+    /// （曾经就是这么坏的：橙色溢出圆角之外、右端看起来是直边）。
+    #[test]
+    fn 开关圆点不磨掉胶囊圆角() {
+        let (x, y) = (0, 0);
+        let d = TOGGLE_H - 4;
+        let cx = (x + TOGGLE_W - 2 - d / 2) as f32;
+        let cy = (y + TOGGLE_H / 2) as f32;
+        let rad = (d / 2) as f32;
+        let at = |qx: i32, qy: i32| {
+            knob_pixel(qx, qy, x, y, cx, cy, rad, CHECK_GLYPH, CHECK_ON, SHADE)
+        };
+        // 圆点包围盒之内、胶囊圆角之外：必须保持卡片底色
+        assert_eq!(at(34, 1), SHADE, "胶囊右上圆角被圆点的包围盒盖掉了");
+        assert_eq!(at(35, 0), SHADE, "胶囊右上角外侧被涂了轨道色");
+        // 圆点圆心还是白点，胶囊左端还是轨道色
+        assert_eq!(at(cx as i32, cy as i32), CHECK_GLYPH);
+        assert_eq!(at(4, 10), CHECK_ON, "胶囊左端应保持轨道色");
     }
 }
