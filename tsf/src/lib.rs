@@ -43,6 +43,32 @@ pub const CLSID_INKLINK_TSF: GUID = GUID::from_u128(0x8f2a6c1e_4b3d_4f7a_9a21_5c
 /// 语言配置的 GUID
 pub const GUID_PROFILE: GUID = GUID::from_u128(0x1b2c3d4e_5f60_4718_9a2b_3c4d5e6f7081);
 
+/// 当前激活的键盘输入法是不是 inklink 自己。
+///
+/// 为什么浮条不能只看「宿主进程是不是前台」：装了 inklink 之后，每个加载过本 DLL 的进程
+/// （桌面 explorer、托盘程序、聊天软件……）都各自持有一份浮条；用户切到搜狗/微软拼音后，
+/// TSF 并不会给那些旧宿主逐个发 `Deactivate`，它们的看门狗只要「本进程在前台」就把浮条
+/// 又放出来 —— 于是搜狗在用，inklink 的浮条还飘在桌面上（2026-12-21 用户反馈）。
+/// 改成以系统报告的当前激活键盘 TIP 为准：不是 inklink，浮条就不该露。
+pub(crate) fn inklink_is_active_tip() -> bool {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::TextServices::{
+        CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
+        TF_INPUTPROCESSORPROFILE,
+    };
+    // SAFETY: COM 已由宿主 / TSF 初始化；对象在本函数返回前释放，不跨线程保存。
+    unsafe {
+        let mgr: windows::core::Result<ITfInputProcessorProfileMgr> =
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER);
+        let Ok(m) = mgr else { return false };
+        let mut p: TF_INPUTPROCESSORPROFILE = std::mem::zeroed();
+        match m.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut p) {
+            Ok(()) => p.clsid == CLSID_INKLINK_TSF,
+            Err(_) => false,
+        }
+    }
+}
+
 const DLL_DESC: &str = "inklink 输入法";
 
 /// `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`：声明"这个输入法能在沉浸式宿主里跑"。

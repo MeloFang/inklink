@@ -1242,9 +1242,18 @@ fn drive_this_thread(hwnd: HWND, trigger: Trigger, foreground: fn() -> bool) -> 
     })
 }
 
+/// 浮条该不该露：宿主进程在前台，**且当前激活的键盘输入法就是 inklink**。
+///
+/// 只看前者会出事（2026-12-21 用户反馈）：搜狗在用时，桌面 explorer 这类早已加载过
+/// inklink 的宿主仍被看门狗当成「前台」，把浮条复活，屏幕上同时飘着两家的浮条。
+/// 以系统报告的激活 TIP 为准 —— 切到别的输入法就不再是 inklink，浮条自动收起。
+fn should_show() -> bool {
+    foreground_is_self() && crate::inklink_is_active_tip()
+}
+
 /// 浮条出现（`Activate` 时由 lib.rs 调，在宿主 UI 线程上）。
 pub fn show() {
-    show_with_foreground(foreground_is_self);
+    show_with_foreground(should_show);
 }
 
 fn show_with_foreground(foreground: fn() -> bool) {
@@ -2690,7 +2699,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // `VISIBLE_OWNER` 的比较交换决定，几条线程的看门狗同时到点也只放出一条。
             // 停用过的线程（`Deactivate`）不会被它弹回来。
             if wparam == TIMER_WATCH {
-                drive_this_thread(hwnd, Trigger::Tick, foreground_is_self);
+                drive_this_thread(hwnd, Trigger::Tick, should_show);
             }
             let wanted = INSTANCE_VISIBILITY.with(|cell| cell.get().wanted);
             if wparam == TIMER_WATCH && wanted {

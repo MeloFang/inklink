@@ -1,6 +1,6 @@
 [package]
 name = "inklink-tsf"
-version = "2.2.37"
+version = "2.2.38"
 edition = "2024"
 description = "inklink 的 TSF 文本服务（薄壳）"
 
@@ -17,6 +17,8 @@ windows = { version = "0.61", features = [
   "Win32_System_Variant",
   "Win32_Security",
   "Win32_UI_TextServices",
+  # GetActiveProfile / TF_INPUTPROCESSORPROFILE 挂在 KeyboardAndMouse 特性下（浮条判断当前激活 TIP）
+  "Win32_UI_Input_KeyboardAndMouse",
  ] }
 windows-core = "0.61"
 windows-sys = { version = "0.61", features = [
