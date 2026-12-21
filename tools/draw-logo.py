@@ -12,6 +12,7 @@
 用法：
   python tools\\draw-logo.py            # 生成 svg + png + ico
   python tools\\draw-logo.py --preview  # 另外输出放大对照图 ui\\logo-check.png
+  python tools\\draw-logo.py --settings # 只生成设置窗变体 installer\\inklink-settings.ico，不碰原版
 """
 
 from __future__ import annotations
@@ -31,6 +32,17 @@ UI_DIR = ROOT / "ui"
 # ── 配色（与产品图标一致，不改动）────────────────────────────────────────────
 NAVY = (0x06, 0x26, 0x57)
 WHITE = (0xFF, 0xFF, 0xFF)
+
+# 设置窗变体（docs/brand/logo-usage.md 1.1e：用户 2026-12-16 授权的 P3 例外，只用于设置窗）。
+# 品牌蓝底板 + 白字形，几何与原版逐顶点相同。两个值必须与 settings/src/theme.rs 的
+# ICON_PLATE / ICON_GLYPH 逐字一致，theme 单测会读 ico 核对。
+#
+# 2026-12-21 第七轮：配色从暖灰/墨改回品牌蓝底 + 白字（用户叫停深橙，单测
+# `标题栏与侧栏同色_图标保持品牌色` 钉住）。**和原版 `inklink.ico` 的区别**：变体是直通
+# alpha（圆角半透明像素的 RGB 就是底板色，贴同色侧栏不出暗边），原版是预乘色。
+SETTINGS_PLATE = (0x06, 0x26, 0x57)
+SETTINGS_INK = (0xFF, 0xFF, 0xFF)
+SETTINGS_ICO = INSTALLER / "inklink-settings.ico"
 
 # 画布：所有几何坐标都在这套 1000x1000 的单位里；输出时按目标尺寸缩放。
 UNIT = 1000.0
@@ -256,6 +268,63 @@ def render(size: int, polys=None, ss: int = 16) -> Image.Image:
     return out
 
 
+def render_straight(size: int, plate, ink, polys=None, ss: int = 16) -> Image.Image:
+    """和 `render()` 同一套几何、超采样与降采样，只是按**直通 alpha** 合成。
+
+    `render()` 用 `paste(tile, mask)` 往全透明黑画布上贴底板：Pillow 对四个通道一起插值，
+    半透明边缘的 RGB 跟着 alpha 变暗（预乘色）。ICO 的 32 位 DIB 按直通 alpha 解释，
+    贴在白底上看不出来，贴在同色深底上就是一圈暗边。这里先在不透明画布上把字形混进
+    底板（RGB 只是"底板色—字形色"按覆盖率的混合），再把圆角蒙版单独写进 alpha。
+    原版图标不走这里，字节不变。
+    """
+    if polys is None:
+        polys = polys_for(size)
+    ss = max(4, min(ss, 4096 // size))
+    big = size * ss
+    scale = big / UNIT
+    canvas = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(canvas)
+    for poly in polys:
+        pts = [(x * scale, y * scale) for x, y in poly]
+        if len(pts) >= 3:
+            draw.polygon(pts, fill=255)
+    mark = canvas.resize((size, size), Image.BOX)
+
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, big - 1, big - 1), radius=int(CORNER_RATIO * big), fill=255
+    )
+    mask = mask.resize((size, size), Image.BOX)
+
+    color = Image.composite(
+        Image.new("RGB", (size, size), ink), Image.new("RGB", (size, size), plate), mark
+    )
+    out = color.convert("RGBA")
+    out.putalpha(mask)
+    return out
+
+
+def main_settings() -> None:
+    """只生成设置窗变体 `installer/inklink-settings.ico`（九档，各自原生渲染）。"""
+    sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+    write_ico([render_straight(s, SETTINGS_PLATE, SETTINGS_INK) for s in sizes], SETTINGS_ICO)
+    if "--preview" in sys.argv:
+        sheet = Image.new("RGB", (860, 340), SETTINGS_PLATE)
+        x = 16
+        for s in (16, 20, 24, 32, 64, 128):
+            im = render_straight(s, SETTINGS_PLATE, SETTINGS_INK)
+            sheet.paste(im, (x, 274 - s // 2), im)
+            x += s + 18
+        z = render_straight(16, SETTINGS_PLATE, SETTINGS_INK).resize((128, 128), Image.NEAREST)
+        sheet.paste(z, (16, 16), z)
+        z = render_straight(24, SETTINGS_PLATE, SETTINGS_INK).resize((192, 192), Image.NEAREST)
+        sheet.paste(z, (160, 16), z)
+        sheet = sheet.resize((1720, 680), Image.NEAREST)
+        UI_DIR.mkdir(parents=True, exist_ok=True)
+        sheet.save(UI_DIR / "logo-check-settings.png")
+    print("ico  ", SETTINGS_ICO.stat().st_size, SETTINGS_ICO)
+
+
 def write_svg(polys, path: Path) -> None:
     r = CORNER_RATIO * UNIT
     body = []
@@ -327,6 +396,9 @@ def write_ico(images: list[Image.Image], path: Path) -> None:
 
 
 def main() -> None:
+    if "--settings" in sys.argv:
+        main_settings()
+        return
     polys = fit(shape_polygons(), MARK_BOX)
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
