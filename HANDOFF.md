@@ -1,5 +1,42 @@
 # 续接文档：inklink
 
+## 最新：修浮条误显示——搜狗在用，inklink 浮条还飘在桌面上（2026-12-21 深夜，v2.2.38）
+
+用户两次附截图反馈：当前输入法是搜狗（任务栏橙色 S），屏幕上方却还飘着 inklink 的五格浮条。
+
+**根因**：浮条在每个加载过 `inklink_tsf.dll` 的宿主进程里各有一份（桌面 explorer、托盘/后台程序、
+聊天软件……）。`Activate` 时 `bar::show()`，之后每 600ms 的 `TIMER_WATCH` 看门狗用
+`show_with_foreground(foreground_is_self)` 判断要不要继续显示——但 `foreground_is_self` 只问
+「本进程是不是前台」。用户切到搜狗/微软拼音时，TSF 不会给旧宿主逐个发 `Deactivate`；一旦
+Alt+Tab 切回桌面这类旧宿主，看门狗就以为该把浮条露出来，于是两家的浮条同时飘着。
+当时 EnumWindows 查实 `inklink-bar` 窗口存在于 explorer(15872) 与 AcPowerNotification(14876)。
+
+**修复**：
+
+- `tsf/src/lib.rs` 新增 `pub(crate) fn inklink_is_active_tip() -> bool`：
+  `CoCreateInstance(CLSID_TF_InputProcessorProfiles)` 拿 `ITfInputProcessorProfileMgr`，
+  调 `GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut p)`，仅当 `p.clsid == CLSID_INKLINK_TSF` 为 true；
+  取不到/出错一律 false（宁可不显）。
+- `tsf/src/bar.rs` 新增 `fn should_show() -> bool { foreground_is_self() && crate::inklink_is_active_tip() }`；
+  `show()` 改走 `show_with_foreground(should_show)`，看门狗改 `drive_this_thread(hwnd, Trigger::Tick, should_show)`。
+  `hide()` 仍只判 `foreground_is_self`。
+- `tsf/Cargo.toml`：windows crate 补 `Win32_UI_Input_KeyboardAndMouse` 特性——
+  `GetActiveProfile` 与 `TF_INPUTPROCESSORPROFILE` 在这个特性门控下，缺了报
+  `no method named GetActiveProfile` / `unresolved import TF_INPUTPROCESSORPROFILE`。
+
+**验证 / 部署**：
+
+- tsf `cargo test --release` → 170 passed；版本升到 **2.2.38**（deploy-local 自动 bump）。
+- 64 位 `inklink_tsf_2.2.38.dll`（622,080 B）与 32 位 `inklink_tsf32_2.2.38.dll`（460,288 B）已铺进
+  `C:\Program Files\inklink\`，注册表 InprocServer32 已指向 2.2.38；引擎 `rime-server` 已确认存活。
+- 重启 explorer 后新 explorer 在搜狗激活时根本不加载 inklink 的 TSF DLL，截屏确认桌面浮条消失。
+- ⚠️ 已加载旧 DLL 的宿主（微信、DeepSeek Harness、WorkBuddy、Kimi Code 等）要重启才会换成 2.2.38；
+  重启前它们仍可能按旧逻辑弹浮条。
+
+**踩坑**：在后台 job 里跑 `deploy-local.ps1` 时，脚本尾部 `apply-fuzzy.ps1` 重启的 `rime-server`
+继承了输出管道，外层 `Select-Object` 等不到 EOF，job 一直显示 running——部署其实早已全部落盘
+（DLL、注册表、warm、模糊音、引擎），查完产物可直接结束 job。
+
 ## 最新：撤掉会议功能 + 控件全面转蓝（2026-12-21 下午）
 
 用户看完第七轮截图后给了三条结论：「把会议功能删掉」、「这些按钮的底色还是橙色，没有改成蓝色」、
