@@ -49,7 +49,8 @@ function Get-MainWindow([System.Diagnostics.Process]$proc) {
     for ($i = 0; $i -lt 25; $i++) {
         $hw = [IntPtr]::Zero
         while ($true) {
-            $hw = [W]::FindWindowExW([IntPtr]::Zero, $hw, 'inklink-settings', $null)
+            # 标题必须传 [NullString]::Value：PowerShell 会把 $null 转成 ""，只匹配无标题窗口
+            $hw = [W]::FindWindowExW([IntPtr]::Zero, $hw, 'inklink-settings', [NullString]::Value)
             if ($hw -eq [IntPtr]::Zero) { break }
             $owner = 0
             [W]::GetWindowThreadProcessId($hw, [ref]$owner) | Out-Null

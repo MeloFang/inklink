@@ -103,6 +103,10 @@ $ico = Join-Path $root 'installer\inklink.ico'
 if (Test-Path $ico) { Copy-Item $ico (Join-Path $PF 'inklink.ico') -Force
         $badge = Join-Path $root 'installer\inklink-badge.ico'
         if (Test-Path $badge) { Copy-Item $badge (Join-Path $PF 'inklink-badge.ico') -Force } }
+# 设置窗图标变体（深海蓝底 + 冰蓝字，见 docs\brand\logo-usage.md 1.1e）。
+# 设置窗按 exe 同目录找它，找不到退回 inklink.ico。
+$setIco = Join-Path $root 'installer\inklink-settings.ico'
+if (Test-Path $setIco) { Copy-Item $setIco (Join-Path $PF 'inklink-settings.ico') -Force }
 
 # 设置窗：浮条菜单点「设置…」时按 DLL 同目录找它
 # 会议页（M5.5）三件套：设置在 exe 同目录找它们

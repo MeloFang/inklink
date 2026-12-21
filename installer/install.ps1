@@ -68,6 +68,8 @@ $dll32 = Install-File "$SRC\inklink_tsf32.dll" "$PF\inklink_tsf32_$Version.dll"
 # 语言列表里那一行的图标：DllRegisterServer 按 DLL 同目录的 inklink.ico 找它
 if (Test-Path "$SRC\inklink.ico") { Install-File "$SRC\inklink.ico" "$PF\inklink.ico" | Out-Null }
 if (Test-Path "$SRC\inklink-badge.ico") { Install-File "$SRC\inklink-badge.ico" "$PF\inklink-badge.ico" | Out-Null }
+# 设置窗图标变体：设置窗按 exe 同目录找它，缺了退回 inklink.ico，所以不算安装失败
+if (Test-Path "$SRC\inklink-settings.ico") { Install-File "$SRC\inklink-settings.ico" "$PF\inklink-settings.ico" | Out-Null }
 Install-File "$SRC\rime-server.exe" "$ENG\rime-server.exe" | Out-Null
 Install-File "$SRC\rime.dll"        "$ENG\rime.dll"        | Out-Null
 # VC++ 运行库（x86）放在引擎同目录：干净的 Windows 没装可再发行组件时，

@@ -61,6 +61,8 @@ Copy-Item $dll64 (Join-Path $files 'inklink_tsf.dll')   -Force
 Copy-Item $dll32 (Join-Path $files 'inklink_tsf32.dll') -Force
 Copy-Item (Join-Path $root 'installer\inklink.ico') (Join-Path $files 'inklink.ico') -Force
 Copy-Item (Join-Path $root 'installer\inklink-badge.ico') (Join-Path $files 'inklink-badge.ico') -Force
+# 设置窗图标变体（深海蓝底 + 冰蓝字，只给设置窗用，见 docs\brand\logo-usage.md 1.1e）
+Copy-Item (Join-Path $root 'installer\inklink-settings.ico') (Join-Path $files 'inklink-settings.ico') -Force
 # 随包字体（朱雀仿宋，OFL-1.1）：装到 Program Files\inklink\fonts，DLL 用 FR_PRIVATE 私有加载
 $fontsSrc = Join-Path $root 'installer\fonts'
 if (Test-Path $fontsSrc) {
@@ -278,7 +280,7 @@ Write-Host "  校验清单: $sums"
 # ── 载荷完整性检查（2.2.33 的教训：静默跳过 = 发一个坏包）──────
 $must = @(
     'inklink_tsf.dll', 'inklink_tsf32.dll', 'rime-server.exe', 'rime.dll',
-    'inklink-settings.exe', 'inklink-warm.exe',
+    'inklink-settings.exe', 'inklink-settings.ico', 'inklink-warm.exe',
     'inklink-voice.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll',
     'inklink-meeting.exe', 'record-voice.ps1', 'meeting-record.ps1',
     'meeting-schedule.ps1', 'meeting-remind.ps1'
