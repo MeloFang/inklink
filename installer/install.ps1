@@ -144,6 +144,10 @@ foreach ($root in @('HKLM:\SOFTWARE\Microsoft\CTF\TIP', 'HKLM:\SOFTWARE\Wow6432N
     $lp = "$tip\LanguageProfile\0x00000804\$PROFILE"
     New-Item -Path $lp -Force | Out-Null
     Set-ItemProperty $lp -Name '(default)'  -Value 'inklink 输入法'
+    # Windows 10/11 的 Set-WinUserLanguageList 会校验具名 Description 值：
+    # 只有 (default) 时它静默把这条 TIP 丢掉（2.2.37 安装包实测踩到，
+    # 导致 Win+Space 里看不到 inklink）。两个值都要写。
+    Set-ItemProperty $lp -Name 'Description' -Value 'inklink 输入法'
     Set-ItemProperty $lp -Name 'Enable'     -Value 1 -Type DWord
     # 语言列表里那一行的小图标。这里指向**单独的 .ico**，不是 DLL——
     # DLL 里没有编图标资源（build.rs 只写版本号），指过去等于没有，

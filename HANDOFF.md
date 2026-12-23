@@ -1436,3 +1436,20 @@ R4 内容区灰块 / R5 橙 / R6 无冷蓝残留），`docs/design/proposed` →
 **设计上还没做的**（要动八页结构，留到下一版）：每行独立成条 + 4px 白缝（现在只有 1px 白线）、分组小标题、侧栏图标。
 
 **发版**：`VERSION` 2.2.35 → 2.2.36，tag `v2.2.36`，推送后由 CI 出 setup/zip。
+## 二十、新系统恢复（2026-12-23）
+
+电脑故障重装后，从旧系统盘找回运行环境：
+
+- `.ssh` / `.gitconfig` / `.cargo` / `.rustup` 复制回 `C:\Users\Administrator\`；
+  `D:\inklink-engine` → `C:\inklink-engine`；`D:\Users\Administrator\AppData\Local\inklink`
+  （模型 + `corpus.tsv` / `user-words.tsv` / `phrase-pairs.tsv`）→ C 盘同名位置；
+  `D:\Program Files\inklink`（2.2.38 全套）覆盖到 `C:\Program Files\inklink`。
+- 本机先跑了本地 `dist\inklink-2.2.37-setup.exe`，随后用 2.2.38 文件与注册表覆盖；
+  `HKLM\SOFTWARE\inklink\EnginePath` 指向 `C:\inklink-engine\rime-server.exe`，COM 64/32 位与
+  `DisplayVersion` 均已指向 2.2.38。
+- **安装脚本坑**：干净系统上只写 LanguageProfile 的 `(default)` 时，`Set-WinUserLanguageList`
+  会静默丢掉 inklink TIP（Win+Space 看不到）。旧系统注册表里还有具名 `Description` 值。
+  `installer/install.ps1` 已补写 `Description`（同时保留 `(default)`），并提醒：脚本必须保存为
+  UTF-8 with BOM，否则 PowerShell 5.1 按 GBK 读会乱码。
+- 恢复验证：`Get-WinUserLanguageList` 已含 inklink TIP；设置窗可启动；
+  `inklink-engine` 探针 `nihao` → 67 个候选；HKCU Run 的 `inklink-engine` 指向 `inklink-warm.exe`。
