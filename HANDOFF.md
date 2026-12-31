@@ -5,7 +5,19 @@
 - 用户指定 **VMware Workstation → Windows 11 开发** 供 Codex 部署和调试 inklink。宿主机上的配置文件为 `E:\VMware\项目开发\Windows 11 开发.vmx`。
 - 部署前核对虚拟机名称与路径。实验版只装在这台开发机，保留宿主机和 `Win11-Office` 的输入法环境。
 - 仓库 `vm/README.md` 中的「Windows 11 开发环境」及 PowerShell Direct 命令属于旧 Hyper-V 环境。不要将旧测试账号、快照或引擎路径套用到 VMware 开发机。
-- 本次已核实开发机在运行。VMware 命令行访问需要加密密码，Computer Use 尚未获准操作 VMware 窗口。M5.1 还未在虚拟机部署或验收。
+- 用户要求后台调试，优先用 SSH 执行命令、SCP 传包，避免占用宿主机的鼠标、键盘和前台窗口。VMware 命令行另需虚拟机加密密码。
+- 开发机的 OpenSSH 服务已运行。已把虚拟机内 `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` 的 ED25519 指纹与宿主机收到的公钥指纹逐字核对，结果一致。宿主机已生成专用登录密钥，尚未在虚拟机授权公钥，M5.1 待部署和验收。
+- 宿主机当前用户的 `%LOCALAPPDATA%\inklink\dev-vm\` 保存加密的连接资料 `connection.dpapi` 和专用私钥 `inklink-vm-ed25519.dpapi`。连接时使用同目录的 `known_hosts`、`HostKeyAlias=inklink-dev-vm` 和 `StrictHostKeyChecking=yes`。指纹变化时停止连接，回虚拟机重新核对。
+- **推送前必须加密**。完整指纹记录和连接资料不得以明文进入 Git 历史，密码、私钥及本机连接文件均不得提交。仅通过 HTTPS 或 SSH 推送。下方密文由宿主机当前 Windows 用户用 DPAPI 加密，换机或换账号后请重新核验。
+
+<details>
+<summary>2026-12-31 核验的 SSH 主机指纹（DPAPI CurrentUser，Base64）</summary>
+
+```text
+AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAAoi1TZRzHS0KIIdUa0a+O2AAAAAACAAAAAAAQZgAAAAEAACAAAACxSxl4Aaz6xMbqvxbYFuBEY7gunfgdS6d93TSNbqrVKQAAAAAOgAAAAAIAACAAAADy4gNEaQYgyK46ZInULtOc/Sz44CqgdZKSiCIYFbSdR2AAAABTC+CE4tKe7UIP6RvL/2iE/csK0TNAVnVFRYUSi2pHLfqprAOy+mQYtaZhhD0VQKILlZoT6sG1OMDpm+Hs3cpuwQVWkuSMMUgm0tm4boBmHgx5Y5xO7LJkh5Xzsk+hGFJAAAAA3qbNehKYAsqQc3GuUGNc+anGGYYB5C5PP+5XukEaIpjs3bpS0A5w34j3owH3fy00xPxL4i5BwmzXOeSqGu5VoA==
+```
+
+</details>
 
 ## 最新：M5.1 全局按住听写（2026-12-31，代码完成，未部署）
 
