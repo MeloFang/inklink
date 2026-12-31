@@ -1,5 +1,12 @@
 # 续接文档：inklink
 
+## 指定调试虚拟机（2026-12-31 用户确认）
+
+- 用户指定 **VMware Workstation → Windows 11 开发** 供 Codex 部署和调试 inklink。宿主机上的配置文件为 `E:\VMware\项目开发\Windows 11 开发.vmx`。
+- 部署前核对虚拟机名称与路径。实验版只装在这台开发机，保留宿主机和 `Win11-Office` 的输入法环境。
+- 仓库 `vm/README.md` 中的「Windows 11 开发环境」及 PowerShell Direct 命令属于旧 Hyper-V 环境。不要将旧测试账号、快照或引擎路径套用到 VMware 开发机。
+- 本次已核实开发机在运行。VMware 命令行访问需要加密密码，Computer Use 尚未获准操作 VMware 窗口。M5.1 还未在虚拟机部署或验收。
+
 ## 最新：M5.1 全局按住听写（2026-12-31，代码完成，未部署）
 
 - 「设置 → 语音 → 按住听写」保存 `HKCU\Software\inklink\Config\DictationKey`（DWORD，虚拟键码）。缺失、0、非法值都关闭。支持 F1–F11、F13–F24，占用时浮条提示。
