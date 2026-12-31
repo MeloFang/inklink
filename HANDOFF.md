@@ -6,8 +6,8 @@
 - 部署前核对虚拟机名称与路径。实验版只装在这台开发机，保留宿主机和 `Win11-Office` 的输入法环境。
 - 仓库 `vm/README.md` 中的「Windows 11 开发环境」及 PowerShell Direct 命令属于旧 Hyper-V 环境。不要将旧测试账号、快照或引擎路径套用到 VMware 开发机。
 - 用户要求后台调试，优先用 SSH 执行命令、SCP 传包，避免占用宿主机的鼠标、键盘和前台窗口。VMware 命令行另需虚拟机加密密码。
-- 开发机的 OpenSSH 服务已运行。已把虚拟机内 `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` 的 ED25519 指纹与宿主机收到的公钥指纹逐字核对，结果一致。宿主机已生成专用登录密钥，尚未在虚拟机授权公钥，M5.1 待部署和验收。
-- 宿主机当前用户的 `%LOCALAPPDATA%\inklink\dev-vm\` 保存加密的连接资料 `connection.dpapi` 和专用私钥 `inklink-vm-ed25519.dpapi`。连接时使用同目录的 `known_hosts`、`HostKeyAlias=inklink-dev-vm` 和 `StrictHostKeyChecking=yes`。指纹变化时停止连接，回虚拟机重新核对。
+- 开发机的 OpenSSH 服务已运行。已把虚拟机内 `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` 的 ED25519 指纹与宿主机收到的公钥指纹逐字核对，结果一致。专用公钥登录和 SCP 实测成功。已核对 SSH 防火墙仅允许 VMnet8 宿主机，公钥授权限定当前开发机账号及该来源，未修改管理员共用公钥文件。需要撤销时，在开发机用同一账号的管理员 PowerShell 运行桌面 `inklink-ssh.ps1 -Undo`。
+- 宿主机当前用户的 `%LOCALAPPDATA%\inklink\dev-vm\` 保存加密的连接资料 `connection.dpapi` 和专用私钥 `inklink-vm-ed25519.dpapi`。`connection.dpapi` 解密后的 `UserName`、`HostName` 和 `Port` 为实测连接参数。连接时使用同目录的 `known_hosts`、`HostKeyAlias=inklink-dev-vm` 和 `StrictHostKeyChecking=yes`。指纹变化时停止连接，回虚拟机重新核对。
 - **推送前必须加密**。完整指纹记录和连接资料不得以明文进入 Git 历史，密码、私钥及本机连接文件均不得提交。仅通过 HTTPS 或 SSH 推送。下方密文由宿主机当前 Windows 用户用 DPAPI 加密，换机或换账号后请重新核验。
 
 <details>
@@ -19,14 +19,18 @@ AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAAoi1TZRzHS0KIIdUa0a+O2AAAAAACAAAAAAAQZgAAAAEAACAA
 
 </details>
 
-## 最新：M5.1 全局按住听写（2026-12-31，代码完成，未部署）
+## 最新：M5.1 全局按住听写（2026-12-31，已部署开发机，待桌面验收）
 
 - 「设置 → 语音 → 按住听写」保存 `HKCU\Software\inklink\Config\DictationKey`（DWORD，虚拟键码）。缺失、0、非法值都关闭。支持 F1–F11、F13–F24，占用时浮条提示。
 - `tsf/src/dictation.rs` 让前台浮条注册 `RegisterHotKey`，用按键松开事件和 35ms 定时器收尾。无键盘钩子，无新增 DLL 工作线程。按住时只预览尾部，Esc、点浮条、切走窗口或失活时取消。松开后使用绑定原上下文的独立 TSF 编辑会话，复核焦点与拼音状态后再调用 `insert_at_selection`。
 - `inklink-voice.exe hold <vk>` 独立开麦，在匿名管道输出 ready、preview、done、error。松键或 stdin 断开时收回音频尾块，完成解码。超时保护为启动 10 秒、单次采集 120 秒、松键后等待定稿 1.5 秒。旧浮条点击入口继续用 mic 和状态文件。
 - 验证环境缺少完整 MSVC / Windows SDK。用临时 Rust 1.101 Windows GNU + LLVM LLD 构建三模块，release 测试 TSF 172、设置 27、语音 18 项通过。验证未按键时匿名管道返回空定稿、普通键与 F12 被拒绝。MSVC 目标 cargo check 通过（TSF x86 / x64，设置及语音 x64）。TSF 格式检查通过。严格 Clippy 在设置模块通过，TSF 和语音仍有旧代码告警。
 - 本次测试环境的 GNU 默认链接器配 LLVM 导入库时，旧提交 576aeac 也会在 `display::tests::只认自己的_guid` 的错误返回路径报 0xc0000005。换用 LLD 后原测试及完整回归通过，没有改显示属性代码。
-- 未更改 VERSION 或安装输入法。下次部署需同时更新 DLL、设置和 voice。先按 PLAN 的 M5.1 清单验收真实麦克风、快捷键冲突、跨应用焦点和松键延迟。
+- 开发机已安装 `dist\inklink-2.2.38-m51-9c2f5bb-vm-x64-fix1.zip`（SHA-256 `639547A1F1DA1FC4C8C85017F05C2484FD972723FF290770A4C60D881815F3CB`）。这是 2.2.38 的 x64 调试包，更新了 64 位 TSF、设置和语音，32 位 TSF 沿用原包。未更改 VERSION，未发布。旧的同名无 `-fix1` 包会在全新系统第 5 步失败。
+- 首次安装复现 Windows PowerShell 5.1 删除不存在的旧预热任务时报错。安装器改为先按根路径和完整任务名查询，存在时才移除。在同一台开发机重跑返回 0，13 项自检通过。语言列表保留原微软拼音并新增 inklink，x64 和 x86 独立进程均可实例化 COM 组件。引擎自检 77 项通过，`nihao`、`xiangmu`、`zhongguo` 首选分别是“你好”“项目”“中国”。SSH 会话 0 的自检引擎已退出，由桌面按需启动。
+- 经用户同意，仅在开发机从 Hugging Face 官方仓库安装 14M 中文听写模型，`check-model` 返回 `ready|dictation|30975688`。未按下 F9 时 `hold 120` 返回空定稿，F12、A 被拒绝。未实际开麦，快捷键保留默认关闭。
+- 用开发机系统中文语音合成的三句话验证 `listen`。直接输入音频时出现漏字和重复字词。按 16 kHz 单声道 16 位 PCM 补齐块并加约 0.3 秒前置、0.9 秒尾部静音复测，“今天天气很好”“我们一起去北京”正确，“你好世界”识别为“好世界”。每句只有一个 final。样本量小，不能据此推断真人准确率或故障原因。
+- 下一步在开发机桌面切到 inklink，设置 → 语音 → 按住听写，选择空闲功能键。按 PLAN 的 M5.1 手测清单核对真实麦克风、句首与尾音、Esc 取消、焦点切换和松键延迟。
 
 ## 修浮条误显示——搜狗在用，inklink 浮条还飘在桌面上（2026-12-21 深夜，v2.2.38）
 

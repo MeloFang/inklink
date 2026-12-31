@@ -198,7 +198,15 @@ $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Remove-ItemProperty -Path $run -Name 'inklink-engine' -ErrorAction SilentlyContinue
 # 老版本试过用计划任务预热：任务拉起的引擎会以 0xC000013A（控制台被回收）十几分钟内退出，
 # 这条已经废弃，装的时候顺手把残留任务删掉。
-& schtasks /Delete /F /TN 'inklink-engine' 2>$null | Out-Null
+# 全新安装没有旧任务。Windows PowerShell 5.1 在 Stop 模式下会把 schtasks 的错误输出当成安装失败。
+try {
+    $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName 'inklink-engine' -ErrorAction SilentlyContinue
+    if ($legacyTask) {
+        $legacyTask | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop
+    }
+} catch {
+    Write-Warning "清理旧版预热任务失败：$($_.Exception.Message)"
+}
 $warmExe = Join-Path $PF 'inklink-warm.exe'
 if (Test-Path $warmExe) {
     Set-ItemProperty -Path $run -Name 'inklink-engine' -Value "`"$warmExe`""
