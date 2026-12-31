@@ -186,6 +186,18 @@ fn main() {
                 std::process::exit(3);
             }
         }
+        Some("hold") => {
+            // 与浮条的一次听写共用一对匿名管道。不接收任意普通键。
+            let key = args.get(1).and_then(|s| s.parse::<i32>().ok());
+            let Some(vk @ (0x70..=0x7a | 0x7c..=0x87)) = key else {
+                eprintln!("用法: inklink-voice hold <功能键虚拟键码>");
+                std::process::exit(2);
+            };
+            if let Err(e) = mic::hold(&mic_model_dir(), vk) {
+                eprintln!("hold: {e}");
+                std::process::exit(3);
+            }
+        }
         Some("mic") => {
             // M5.1「按住说话上屏」的采集端：本进程开麦，stdout 出 partial/final。
             // 停止 = 调用方 kill 本进程（音频无持久状态，强杀无害）。

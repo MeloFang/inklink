@@ -144,6 +144,20 @@ pub fn snapshot() -> Config {
     }
 }
 
+/// 听写仅允许 F1–F11、F13–F24。缺失或非法值一律关闭，避免误占普通按键。
+fn dictation_vk(raw: Option<u32>) -> Option<u32> {
+    raw.filter(|vk| matches!(vk, 0x70..=0x7a | 0x7c..=0x87))
+}
+
+pub fn dictation_key() -> Option<u32> {
+    unsafe {
+        let key = state::open_key_path(KEY_PATH, KEY_READ)?;
+        let raw = state::query_dword(key, "DictationKey");
+        RegCloseKey(key);
+        dictation_vk(raw)
+    }
+}
+
 /// 写 `Dark`。浮条上那个太阳/月亮格子用它。
 ///
 /// 失败不报错：写不进去时下一次 `snapshot()` 仍读到旧值，
@@ -173,6 +187,15 @@ pub fn set_dark(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 听写热键缺省关闭且不接受普通键或保留键() {
+        for raw in [None, Some(0), Some(0x41), Some(0x7b), Some(0xff)] {
+            assert_eq!(dictation_vk(raw), None);
+        }
+        assert_eq!(dictation_vk(Some(0x77)), Some(0x77)); // F8
+        assert_eq!(dictation_vk(Some(0x87)), Some(0x87)); // F24
+    }
 
     #[test]
     fn 什么都没写就是出厂默认() {

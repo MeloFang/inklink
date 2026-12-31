@@ -8,18 +8,20 @@
 //! 就够（WASAPI 要 COM、要格式协商，那是 `record-voice.ps1` 里 loopback 采集的需求）。
 //! winmm 内部会把设备采样率重采样成我们开的格式，简化了 resample。
 //!
-//! 停止方式：调用方 kill 进程（DLL/设置窗直接 Terminate）——音频是最不怕强杀
-//! 的东西，没有持久状态。stdin 留着但不读：有调用方想优雅停，写一行任意内容
-//! 即可（`stopped_by_stdin`）。
+//! hold 模式由宿主关 stdin 或松键结束，排空采集队列并定稿。旧 mic 入口保持兼容。
 
 use crate::stream::StreamEngine;
-use std::io::{Read, Write};
+use std::io::Write;
+use std::os::windows::io::AsRawHandle;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Media::Audio::{
-    waveInAddBuffer, waveInClose, waveInGetNumDevs, waveInOpen, waveInPrepareHeader, waveInStart,
-    waveInStop, waveInUnprepareHeader, CALLBACK_EVENT, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM,
-    WAVE_MAPPER,
+    waveInAddBuffer, waveInClose, waveInGetNumDevs, waveInOpen, waveInPrepareHeader, waveInReset,
+    waveInStart, waveInStop, waveInUnprepareHeader, CALLBACK_EVENT, WAVEFORMATEX, WAVEHDR,
+    WAVE_FORMAT_PCM, WAVE_MAPPER,
 };
 
 const RATE: u32 = 16000;
@@ -32,6 +34,7 @@ type HWaveIn = *mut core::ffi::c_void;
 struct WaveIn {
     handle: HWaveIn,
     headers: Vec<(WAVEHDR, Vec<u8>)>,
+    head: usize,
     event: *mut core::ffi::c_void,
 }
 
@@ -40,7 +43,7 @@ impl WaveIn {
         if unsafe { waveInGetNumDevs() } == 0 {
             return Err("没有可用的录音设备".into());
         }
-        let mut fmt = WAVEFORMATEX {
+        let fmt = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
             nChannels: 1,
             nSamplesPerSec: RATE,
@@ -77,11 +80,13 @@ impl WaveIn {
             )
         };
         if rc != 0 {
+            unsafe { CloseHandle(event) };
             return Err(format!("waveInOpen 失败（码 {rc}）：设备被别的程序占着？"));
         }
         let mut out = WaveIn {
             handle,
             headers: Vec::new(),
+            head: 0,
             event,
         };
         // 顺序要命（2026-12-02 实测踩坑）：必须先把 header 放进 Vec（固定堆地址），
@@ -90,9 +95,9 @@ impl WaveIn {
         // 设备把 DONE 位写进失效的旧栈内存，我们扫 Vec 里的副本永远等不到，
         // 采集"看起来开了但一块都不出"。
         for _ in 0..NBUF {
-            let buf = vec![0u8; BLOCK_BYTES as usize];
+            let mut buf = vec![0u8; BLOCK_BYTES as usize];
             let hdr = WAVEHDR {
-                lpData: buf.as_ptr() as *mut u8,
+                lpData: buf.as_mut_ptr(),
                 dwBufferLength: BLOCK_BYTES,
                 dwBytesRecorded: 0,
                 dwUser: 0,
@@ -123,43 +128,55 @@ impl WaveIn {
         Ok(out)
     }
 
-    /// 阻塞等下一块。等 event 后扫描所有块，处理**所有**已完成（WHDR_DONE）的，
-    /// 返回拼接的数据。event 是"任一块完成"触发的，完成块可能不止一个，
-    /// 按 idx 轮换会拿错块——第一版就是这么崩的（waveInAddBuffer 码 34：
-    /// 把还在队列里的块重复入队）。
-    fn next_block(&mut self) -> Result<Vec<u8>, String> {
+    /// 旧 mic 等完整块，按住模式短等，以便尽快响应松键。
+    fn next_block(&mut self, wait_ms: u32) -> Result<Vec<u8>, String> {
         unsafe {
             extern "system" {
                 fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
                 fn ResetEvent(h: *mut core::ffi::c_void) -> i32;
             }
-            let r = WaitForSingleObject(self.event, 10_000);
+            let r = WaitForSingleObject(self.event, wait_ms);
+            if r == WAIT_TIMEOUT && wait_ms < 10_000 {
+                return Ok(Vec::new());
+            }
             if r != WAIT_OBJECT_0 {
                 return Err("10 秒没有采到音频（设备出问题了？）".into());
             }
             ResetEvent(self.event);
+        }
+        self.collect(true)
+    }
 
-            const WHDR_DONE: u32 = 0x1;
-            let mut out = Vec::new();
-            for (hdr, buf) in self.headers.iter_mut() {
-                if hdr.dwFlags & WHDR_DONE == 0 {
-                    continue;
-                }
-                let n = hdr.dwBytesRecorded as usize;
-                out.extend_from_slice(&buf[..n]);
-                // 归还这块：清 DONE 再入队
+    /// 跨环形队列末尾时也按录制顺序取，只归还已置 DONE 的块。
+    fn collect(&mut self, requeue: bool) -> Result<Vec<u8>, String> {
+        const WHDR_DONE: u32 = 1;
+        let mut out = Vec::new();
+        for _ in 0..NBUF {
+            let (hdr, buf) = &mut self.headers[self.head];
+            if hdr.dwFlags & WHDR_DONE == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..hdr.dwBytesRecorded as usize]);
+            self.head = (self.head + 1) % NBUF;
+            if requeue {
                 hdr.dwFlags &= !WHDR_DONE;
-                let rc = waveInAddBuffer(self.handle, hdr, core::mem::size_of::<WAVEHDR>() as u32);
+                let rc = unsafe {
+                    waveInAddBuffer(self.handle, hdr, core::mem::size_of::<WAVEHDR>() as u32)
+                };
                 if rc != 0 {
                     return Err(format!("buffer 归还失败（码 {rc}）"));
                 }
             }
-            if out.is_empty() {
-                // 罕见：event 触发但没块完成（比如重复唤醒）。再等一小轮。
-                return Ok(Vec::new());
-            }
-            Ok(out)
         }
+        Ok(out)
+    }
+
+    /// 松键时连最后不足 100ms 的半块也取出，先关设备再做最后一次解码。
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        if unsafe { waveInReset(self.handle) } != 0 {
+            return Err("停止采集失败".into());
+        }
+        self.collect(false)
     }
 }
 
@@ -167,17 +184,102 @@ impl Drop for WaveIn {
     fn drop(&mut self) {
         unsafe {
             let _ = waveInStop(self.handle);
+            let _ = waveInReset(self.handle);
             for (hdr, _) in self.headers.iter_mut() {
                 let _ =
                     waveInUnprepareHeader(self.handle, hdr, core::mem::size_of::<WAVEHDR>() as u32);
             }
             let _ = waveInClose(self.handle);
-            // event 句柄漏掉无妨：进程退出系统回收。要严谨就 CloseHandle。
+            CloseHandle(self.event);
         }
     }
 }
 
-/// mic 主循环：采集 → listen → stdout JSON。stdin 收到任意输入即停（优雅停）。
+/// 只在按住功能键且父进程仍持有写端时采集。宿主退出时管道也会断开。
+fn held(vk: i32) -> bool {
+    unsafe {
+        GetAsyncKeyState(vk) < 0
+            && PeekNamedPipe(
+                std::io::stdin().as_raw_handle(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+    }
+}
+
+fn samples(pcm: &[u8]) -> Vec<f32> {
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&v| i16::from_le_bytes(v) as f32 / 32768.0)
+        .collect()
+}
+
+/// 每次按住独享一个进程。断句只累计，stdout 只传预览末尾和一次完整结果。
+pub fn hold(model_dir: &std::path::Path, vk: i32) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    let mut send = |kind: &str, text: &str| {
+        writeln!(out, "{kind}|{}", text.replace(['\r', '\n'], " "))
+            .and_then(|_| out.flush())
+            .map_err(|_| "听写窗口已关闭".to_string())
+    };
+    if !held(vk) {
+        return send("done", "");
+    }
+    let eng = StreamEngine::new(model_dir, 2).inspect_err(|_| {
+        let _ = send("error", "model");
+    })?;
+    // 加载模型时如果已经松开，绝不开麦。
+    if !held(vk) {
+        return send("done", "");
+    }
+    let mut wave = WaveIn::open().inspect_err(|_| {
+        let _ = send("error", "mic");
+    })?;
+    send("ready", "")?;
+    let start = Instant::now();
+    let mut last_audio = start;
+    let mut committed = String::new();
+    let mut last = String::new();
+    while held(vk) {
+        if start.elapsed() > Duration::from_secs(120)
+            || last_audio.elapsed() > Duration::from_secs(5)
+        {
+            return send("error", "timeout");
+        }
+        let data = wave.next_block(25).inspect_err(|_| {
+            let _ = send("error", "mic");
+        })?;
+        if data.is_empty() {
+            continue;
+        }
+        last_audio = Instant::now();
+        eng.accept(&samples(&data));
+        let p = eng.partial();
+        if p != last {
+            let tail: Vec<_> = committed.chars().chain(p.chars()).rev().take(9).collect();
+            send("preview", &tail.into_iter().rev().collect::<String>())?;
+            last = p;
+        }
+        if eng.endpoint_reached() {
+            committed.push_str(&last);
+            eng.finish_sentence();
+            last.clear();
+        }
+    }
+    let tail = wave.finish()?;
+    if !tail.is_empty() {
+        eng.accept(&samples(&tail));
+    }
+    eng.flush();
+    committed.push_str(&eng.partial());
+    send("done", &committed)
+}
+
+/// mic 主循环：采集 → listen → stdout JSON。
 ///
 /// `out_file`：跨进程状态文件（DLL 轮询用，与 recording.on/asr.status 同一套协议）。
 /// 格式（单行覆盖 + 结束标记，DLL 逐行 parse 最简单）：
@@ -203,27 +305,16 @@ pub fn mic_loop(
         }
     }
     let _gone = Gone(out_file.map(|p| p.to_path_buf()));
-    let mut write_out = |text: &str| {
+    let write_out = |text: &str| {
         if let Some(p) = out_file {
             let _ = std::fs::write(p, text);
         }
     };
 
     let mut stdout = std::io::stdout();
-    let mut stdin = std::io::stdin();
-    let mut stdin_buf = [0u8; 64];
-
-    // stdin 探测：非阻塞做不到（console 限制），改用"采 10 秒超时即停"的策略太粗暴。
-    // 实际约定：调用方想停就 kill 本进程；想优雅停就往 stdin 写一行。
-    // 采集线程独立读 stdin 也不行（要线程）——winmm 的 event 让主循环变成
-    // "等音频块"的阻塞，读 stdin 会卡采集。
-    // 折中：每 10ms 探一次 stdin（PeekNamedPipe 式）……console 句柄不可 peek。
-    // 最终约定：**只能 kill**。stdin 这行是为了吃掉调用方可能写的 stop 行，
-    // 避免管道破裂报错；读到 EOF/数据都忽略。
-
     let mut last_partial = String::new();
     loop {
-        let data = match wave.next_block() {
+        let data = match wave.next_block(10_000) {
             Ok(d) => d,
             Err(e) => {
                 // 设备故障：把已有内容 final 出去再退，调用方至少拿到已说的话
@@ -239,16 +330,11 @@ pub fn mic_loop(
             continue;
         }
 
-        // 16-bit LE → f32
-        let samples: Vec<f32> = data
-            .chunks_exact(2)
-            .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.0)
-            .collect();
-        // 诊断（保留）：每 50 块（5 秒）往 stderr 报一次最大振幅，
-        // 现场排查"到底采没采到"用过一次，留着不删——出问题看 stderr 就知道
+        let samples = samples(&data);
+        // 保留 mic 命令的音量诊断，便于排查设备故障。
         static DIAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n % 50 == 0 {
+        if n.is_multiple_of(50) {
             let peak = samples.iter().fold(0f32, |m, x| m.max(x.abs()));
             eprintln!("mic: block#{n} peak={peak:.4}");
         }

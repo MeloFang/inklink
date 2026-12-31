@@ -1,6 +1,15 @@
 # 续接文档：inklink
 
-## 最新：修浮条误显示——搜狗在用，inklink 浮条还飘在桌面上（2026-12-21 深夜，v2.2.38）
+## 最新：M5.1 全局按住听写（2026-12-31，代码完成，未部署）
+
+- 「设置 → 语音 → 按住听写」保存 `HKCU\Software\inklink\Config\DictationKey`（DWORD，虚拟键码）。缺失、0、非法值都关闭。支持 F1–F11、F13–F24，占用时浮条提示。
+- `tsf/src/dictation.rs` 让前台浮条注册 `RegisterHotKey`，用按键松开事件和 35ms 定时器收尾。无键盘钩子，无新增 DLL 工作线程。按住时只预览尾部，Esc、点浮条、切走窗口或失活时取消。松开后使用绑定原上下文的独立 TSF 编辑会话，复核焦点与拼音状态后再调用 `insert_at_selection`。
+- `inklink-voice.exe hold <vk>` 独立开麦，在匿名管道输出 ready、preview、done、error。松键或 stdin 断开时收回音频尾块，完成解码。超时保护为启动 10 秒、单次采集 120 秒、松键后等待定稿 1.5 秒。旧浮条点击入口继续用 mic 和状态文件。
+- 验证环境缺少完整 MSVC / Windows SDK。用临时 Rust 1.101 Windows GNU + LLVM LLD 构建三模块，release 测试 TSF 172、设置 27、语音 18 项通过。验证未按键时匿名管道返回空定稿、普通键与 F12 被拒绝。MSVC 目标 cargo check 通过（TSF x86 / x64，设置及语音 x64）。TSF 格式检查通过。严格 Clippy 在设置模块通过，TSF 和语音仍有旧代码告警。
+- 本次测试环境的 GNU 默认链接器配 LLVM 导入库时，旧提交 576aeac 也会在 `display::tests::只认自己的_guid` 的错误返回路径报 0xc0000005。换用 LLD 后原测试及完整回归通过，没有改显示属性代码。
+- 未更改 VERSION 或安装输入法。下次部署需同时更新 DLL、设置和 voice。先按 PLAN 的 M5.1 清单验收真实麦克风、快捷键冲突、跨应用焦点和松键延迟。
+
+## 修浮条误显示——搜狗在用，inklink 浮条还飘在桌面上（2026-12-21 深夜，v2.2.38）
 
 用户两次附截图反馈：当前输入法是搜狗（任务栏橙色 S），屏幕上方却还飘着 inklink 的五格浮条。
 

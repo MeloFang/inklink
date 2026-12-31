@@ -65,7 +65,7 @@ unsafe fn open_pipe(timeout_ms: u32) -> Option<HANDLE> {
 /// 带超时的读满：数据没到就返回 `false`，绝不无限等。
 ///
 /// 用 `PeekNamedPipe` 先看有没有字节，有才 `ReadFile`（此时不会阻塞）。
-unsafe fn read_exact_timeout(pipe: HANDLE, buf: &mut [u8], timeout_ms: u32) -> bool {
+pub(crate) unsafe fn read_exact_timeout(pipe: HANDLE, buf: &mut [u8], timeout_ms: u32) -> bool {
     let mut got = 0usize;
     let start = Instant::now();
     while got < buf.len() {

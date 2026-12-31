@@ -61,9 +61,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, KillTimer, LR_LOADFROMFILE, LoadCursorW, LoadIconW, LoadImageW, MA_NOACTIVATE,
     MoveWindow, PostMessageW, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE,
     SetTimer, ShowWindow, SystemParametersInfoW, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow,
-    WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_APP, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CLASS_NAME: &str = "inklink-bar";
@@ -1254,6 +1254,7 @@ fn should_show() -> bool {
 /// 浮条出现（`Activate` 时由 lib.rs 调，在宿主 UI 线程上）。
 pub fn show() {
     show_with_foreground(should_show);
+    crate::dictation::sync(our_hwnd());
 }
 
 fn show_with_foreground(foreground: fn() -> bool) {
@@ -2097,6 +2098,22 @@ unsafe fn paint_bar(c: &mut Canvas, hover: i32, dark: bool) {
     fill_rect(c.dc, &client, pal.bg);
 
     let font = get_font();
+    // 听写预览独占浮条，避免每次更新草稿时走旧录音入口的状态文件查询。
+    if let Some(label) = crate::dictation::preview() {
+        // SAFETY: 与下方常规绘制使用同一张有效画布。
+        unsafe {
+            draw_text_centered(c.dc, &client, &label, pal.text, font);
+            apply_frame(
+                c.pixels(),
+                w,
+                h,
+                scale(RADIUS) as f32,
+                scale(1).max(1) as f32,
+                pal.border,
+            );
+        }
+        return;
+    }
     let rects = item_rects();
     // 每次现读：Shift 在别的动作里切了中英，这里立刻反映；不缓存。
     let (chinese, punct) = crate::state::snapshot();
@@ -2219,6 +2236,10 @@ pub fn set_status(text: &str, ttl_ms: u64) {
             ));
         }
     }
+    request_redraw();
+}
+
+pub fn request_redraw() {
     let hwnd = our_hwnd();
     if (hwnd as isize) != 0 {
         // 从编辑会话里调用时不能直接画（那会在 TSF 回调里做 GDI），投递到窗口队列
@@ -2631,6 +2652,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     MoveWindow(hwnd, x - g, y - g, w, h, 0);
                 }
                 crate::state::write_pos(x, y);
+            } else if crate::dictation::active() {
+                crate::dictation::cancel();
             } else {
                 match pressed {
                     // 品牌标 = 菜单入口（☰ 格已删，2026-12-03）
@@ -2683,6 +2706,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             crate::ai::on_done(wparam as u32);
             0
         }
+        WM_HOTKEY if wparam == crate::dictation::HOTKEY as usize => {
+            if !MENU_OPEN.load(Ordering::Relaxed)
+                && !PAINTED_REC.load(Ordering::Relaxed)
+                && !PAINTED_VOICE.load(Ordering::Relaxed)
+            {
+                crate::dictation::start(hwnd, ((lparam as u32) >> 16) & 0xffff);
+            } else {
+                set_status("请先停止当前录音", 1400);
+            }
+            0
+        }
+        WM_TIMER if wparam == crate::dictation::TIMER => {
+            crate::dictation::tick(hwnd);
+            0
+        }
         WM_TIMER if wparam == TIMER_GLOW => {
             // 彩光动画一帧。面板关了就停表；浮条收着（宿主在后台）就不画，省得白忙。
             if !GLOW_ON.load(Ordering::SeqCst) {
@@ -2700,6 +2738,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // 停用过的线程（`Deactivate`）不会被它弹回来。
             if wparam == TIMER_WATCH {
                 drive_this_thread(hwnd, Trigger::Tick, should_show);
+                crate::dictation::sync(hwnd);
+                if crate::dictation::active() {
+                    return 0;
+                }
             }
             let wanted = INSTANCE_VISIBILITY.with(|cell| cell.get().wanted);
             if wparam == TIMER_WATCH && wanted {

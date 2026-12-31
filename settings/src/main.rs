@@ -1,4 +1,4 @@
-//! inklink 设置 —— 八页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 会议 / 语音 / 关于），
+//! inklink 设置 —— 七页原生小窗（输入 / 外观 / 学习 / 词库 / AI / 语音 / 关于），
 //! 只改 `HKCU\Software\inklink\Config` 里那几个值。
 //!
 //! 界面结构（2026-12-14 重做）：左侧 212px 导航栏 + 右侧白色内容区 + 卡片分组 +
@@ -44,6 +44,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, WS_VSCROLL,
     DispatchMessageW, GetDlgItem, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     IsDialogMessageW,
     MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
@@ -85,6 +86,12 @@ const ID_REC_TRANSCRIBE: usize = 123;
 /// 用户是「我要会议转写」才点 229 MB，不该先选再确认）
 const ID_VOICE_DICTATION: usize = 130;
 const ID_VOICE_MEETING: usize = 131;
+const ID_DICTATION_KEY: usize = 132;
+// 直接存虚拟键码，首项关闭。F12 由系统留给调试器。
+const DICTATION_KEYS: &[u32] = &[
+    0, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
+    0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+];
 
 /// 提供商：ollama（本机）| openai（任意 OpenAI 兼容 API：DeepSeek/智谱/月暗/官方）
 /// 语料表路径（笔记词汇进候选用的那张表）
@@ -261,6 +268,7 @@ struct Ui {
     voice_dl_meet: HWND,
     voice_progress: HWND,
     voice_dir: HWND,
+    dictation_key: HWND,
     status: HWND,
     /// 本窗句柄（重绘时要用）
     hwnd: HWND,
@@ -319,6 +327,10 @@ fn read_form(ui: &Ui) -> Result<Config, String> {
         },
         ai_key: text_of(ui.ai_key).trim().to_string(),
         hint: checked(ui.hint),
+        dictation_key: DICTATION_KEYS
+            .get(unsafe { SendMessageW(ui.dictation_key, CB_GETCURSEL, 0, 0) } as usize)
+            .copied()
+            .unwrap_or(0),
         // 笔记目录可以留空（= 导入脚本用内置默认）
         corpus_path: text_of(ui.corpus).trim().to_string(),
         record_dir: text_of(ui.record_dir).trim().to_string(),
@@ -341,6 +353,7 @@ struct Config {
     ai_key: String,
     /// 联想条开关（缺失=开）
     hint: bool,
+    dictation_key: u32,
     /// 笔记目录（Obsidian 库）；空 = 导入脚本用内置默认
     corpus_path: String,
     /// 录音目录（语音页用）；空 = %LOCALAPPDATA%\inklink\record
@@ -551,6 +564,7 @@ fn default_config() -> Config {
         ai_provider: "ollama".to_string(),
         ai_key: String::new(),
         hint: false,
+        dictation_key: 0,
         corpus_path: String::new(),
         record_dir: String::new(),
     }
@@ -580,6 +594,7 @@ fn load_config() -> Config {
         let ai_provider = read_sz(h, "AI_Provider").unwrap_or_else(|| "ollama".to_string());
         let ai_key = read_sz(h, "AI_ApiKey").unwrap_or_default();
         let hint = matches!(read_dword(h, "Hint"), Some(v) if v != 0);
+        let dictation_key = read_dword(h, "DictationKey").unwrap_or(0);
         let corpus_path = read_sz(h, "NotesDir").unwrap_or_default();
         let record_dir = read_sz(h, "RecordDir").unwrap_or_default();
         RegCloseKey(h);
@@ -595,6 +610,7 @@ fn load_config() -> Config {
             ai_provider,
             ai_key,
             hint,
+            dictation_key,
             corpus_path,
             record_dir,
         }
@@ -617,6 +633,7 @@ fn save_config(c: Config) -> bool {
             && write_sz(h, "AI_Provider", &c.ai_provider)
             && write_sz(h, "AI_ApiKey", &c.ai_key)
             && write_dword(h, "Hint", if c.hint { 1 } else { 0 })
+            && write_dword(h, "DictationKey", c.dictation_key)
             && write_sz(h, "NotesDir", &c.corpus_path)
             && write_sz(h, "RecordDir", &c.record_dir);
         RegCloseKey(h);
@@ -674,6 +691,8 @@ unsafe fn fill_form(ui: &Ui, c: &Config) {
     set_text(ui.cols, &c.cols.to_string());
     set_text(ui.rows, &c.rows.to_string());
     set_check(ui.hint, c.hint);
+    let key = DICTATION_KEYS.iter().position(|&vk| vk == c.dictation_key).unwrap_or(0);
+    SendMessageW(ui.dictation_key, CB_SETCURSEL, key, 0);
     set_check(ui.dark, c.dark);
     set_check(ui.learn, c.learn);
     set_text(ui.undo, &c.undo_ms.to_string());
@@ -1826,12 +1845,22 @@ unsafe fn build_ui(hwnd: HWND) {
         cy += H_CTL + GAP_CTL_HELP;
         let rec_toggle = f.small_button("开始录音", f.ix(), cy, 108, ID_REC_TOGGLE);
         let rec_transcribe = f.small_button("转写录音", f.ix() + 116, cy, 108, ID_REC_TRANSCRIBE);
+        let right = f.ix() + f.iw();
+        f.caption("按住听写", right - 188, cy + 6, 80);
+        let dictation_key = f.put(
+            "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+            (right - 104, cy + 3, 104, 220), ID_DICTATION_KEY, theme::Font::Body,
+        );
+        for &vk in DICTATION_KEYS {
+            let label = if vk == 0 { "关闭".to_string() } else { format!("F{}", vk - 0x6f) };
+            SendMessageW(dictation_key, CB_ADDSTRING, 0, wide(&label).as_ptr() as isize);
+        }
         cy += H_CTL;
         f.y = cy;
         f.end();
         f.note2(
-            "生效时机：下完就能用，不用重启。浮条麦克风 →「语音上屏」用省电档；",
-            "「开始录音」录完点「转写录音」，用会议转写档离线转写。",
+            "下载省电档并保存快捷键后，切到 inklink，按住说话，松开上屏，Esc 取消。",
+            "快捷键会占用所选功能键。录音转写需下载会议转写档。",
         );
         UI.with(|u| {
             let mut u = u.borrow_mut();
@@ -1840,6 +1869,7 @@ unsafe fn build_ui(hwnd: HWND) {
             u.voice_dl_dic = dl_dic;
             u.voice_dl_meet = dl_meet;
             u.voice_dir = voice_dir;
+            u.dictation_key = dictation_key;
             u.voice_progress = progress;
             u.record_dir = record_dir;
             u.rec_toggle = rec_toggle;
@@ -2947,6 +2977,15 @@ mod tests {
         assert_eq!(parse_clamped("2000", UNDO_RANGE), Some(2000));
         assert_eq!(parse_clamped("10000", UNDO_RANGE), Some(10000));
         assert_eq!(parse_clamped("10001", UNDO_RANGE), None);
+    }
+
+    #[test]
+    fn 听写快捷键出厂关闭且键表避开系统保留键() {
+        assert_eq!(default_config().dictation_key, 0);
+        assert_eq!(DICTATION_KEYS[0], 0);
+        assert!(DICTATION_KEYS.contains(&0x77));
+        assert!(!DICTATION_KEYS.contains(&0x7b));
+        assert!(!DICTATION_KEYS.contains(&0x41));
     }
 
     #[test]

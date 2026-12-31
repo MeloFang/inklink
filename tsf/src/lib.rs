@@ -28,6 +28,7 @@ mod ai_panel;
 mod bar;
 mod candwin;
 mod config;
+mod dictation;
 mod display;
 mod hint;
 mod ipc;
@@ -244,13 +245,14 @@ struct TextServiceInner {
     ITfDisplayAttributeProvider
 )]
 struct TextService {
-    inner: TextServiceInner,
+    // 浮条只持有弱引用，失活或服务销毁后无法再启动听写。
+    inner: std::rc::Rc<TextServiceInner>,
 }
 
 impl TextService {
     fn new() -> Self {
         Self {
-            inner: TextServiceInner {
+            inner: std::rc::Rc::new(TextServiceInner {
                 last_word: Mutex::new(None),
                 thread_mgr: Mutex::new(None),
                 keystroke_mgr: Mutex::new(None),
@@ -274,7 +276,7 @@ impl TextService {
                 sentence: Mutex::new(None),
                 sentence_mark: Mutex::new(None),
                 ai_undo: Mutex::new(None),
-            },
+            }),
         }
     }
 
@@ -684,6 +686,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         log_line("deactivate");
+        dictation::detach();
         bar::hide();
         // 再把窗口和窗口类一起收掉：TSF 可能在 Deactivate 之后把我们 FreeLibrary 掉，
         // 留着窗口就是留一个指向已卸载代码的 wndproc（见 bar::destroy 的注释）。
@@ -868,6 +871,7 @@ impl TextService_Impl {
         ));
         r?;
         *advised = true;
+        dictation::attach(&self.inner);
         Ok(())
     }
 
@@ -1635,6 +1639,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, fforeground: BOOL) -> windows::core::Result<()> {
         if !fforeground.as_bool() {
+            dictation::release();
             // 失焦（切窗口 / 鼠标点到别处）：清掉组合状态，隐藏候选窗。
             // 组合本身由 TSF 结束，会走 OnCompositionTerminated。
             self.inner
@@ -1662,6 +1667,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .unwrap_or_else(|p| p.into_inner()) = false;
             candwin::hide();
             self.sentence_clear();
+        } else {
+            dictation::sync(bar::hwnd() as _);
         }
         Ok(())
     }
@@ -1673,6 +1680,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         _lparam: LPARAM,
     ) -> windows::core::Result<BOOL> {
         let vk = wparam.0 as u32;
+        if vk == 0x1b && dictation::active() {
+            return Ok(BOOL(1));
+        }
         // 记下"修饰键刚刚按下"：有的宿主会先送 Ctrl 的 key-down，
         // 等字母的 key-down 到我们手上时键状态 API 已经看不到 Ctrl 了（见 MOD_KEY_DOWN_AT）。
         if is_mod_key(vk) {
@@ -1783,6 +1793,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
         let vk = wparam.0 as u32;
 
+        if vk == VK_ESCAPE && dictation::active() {
+            dictation::cancel();
+            return Ok(BOOL(1));
+        }
         // 同 OnTestKeyDown：有的宿主（Chromium 系）跳过 OnTestKeyDown 直接调 OnKeyDown，
         // 修饰键的按下也得在这里记一笔，否则下面的 Ctrl 放行判断没有兜底。
         if is_mod_key(vk) {
@@ -2553,6 +2567,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     ) -> windows::core::Result<BOOL> {
         const VK_SHIFT: u32 = 0x10;
         let vk = wparam.0 as u32;
+        if dictation::key_up(vk) {
+            return Ok(BOOL(1));
+        }
         if vk == VK_SHIFT {
             // Shift 单击（按下期间没打字）→ 切换中英文模式
             if !self.inner.shift_used.load(Ordering::SeqCst) {
@@ -3824,16 +3841,23 @@ mod registry {
     /// 当前 DLL 路径
     pub(crate) fn dll_path() -> String {
         use windows::Win32::System::LibraryLoader::{
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleFileNameW, GetModuleHandleExW,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleFileNameW, GetModuleHandleExW,
         };
         let mut buf = [0u16; 1024];
         unsafe {
             let mut module = windows::Win32::Foundation::HMODULE::default();
-            let _ = GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            // 听写每次启动都查一次，借用已加载的模块，不能累加引用或退回宿主 exe。
+            if GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 windows::core::PCWSTR(crate::DllRegisterServer as *const u16),
                 &mut module,
-            );
+            )
+            .is_err()
+            {
+                return String::new();
+            }
             let len = GetModuleFileNameW(Some(module), &mut buf);
             String::from_utf16_lossy(&buf[..len as usize])
         }
@@ -4065,6 +4089,16 @@ mod tests {
     const VK_ESCAPE_KEY: u32 = 0x1B;
     const VK_TAB_KEY: u32 = 0x09;
     const VK_LEFT_KEY: u32 = 0x25;
+
+    #[test]
+    fn 听写只在按住时收尾且取消优先于松键() {
+        use dictation::KeyAction::*;
+        assert_eq!(dictation::key_action(true, false, true), Listen);
+        assert_eq!(dictation::key_action(false, false, true), Finish);
+        assert_eq!(dictation::key_action(true, true, true), Cancel);
+        assert_eq!(dictation::key_action(false, true, true), Cancel);
+        assert_eq!(dictation::key_action(false, false, false), Cancel);
+    }
 
     #[test]
     fn 空闲时普通字母要认领() {
